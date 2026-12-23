@@ -59,6 +59,7 @@
       <a href="#limits">Ограничения</a>
       <a href="#data">Данные</a>
       <a href="/demo">Демо</a>
+      <a href="https://unlearning.qublo.org/unlearning/">Учебник</a>
       <span class="lang-switcher" aria-label="Язык">
         <a href="/">EN</a> ·
         <a class="active" href="/ru">RU</a> ·
@@ -192,7 +193,7 @@ line_02,107,125/131,180,…</code></pre>
             <thead><tr><th>Файл</th><th>Колонки</th><th>Что делает движок</th></tr></thead>
             <tbody>
               <tr><td><a href="/upload-fixture/genotype.csv">genotype.csv</a></td><td><code>id, SNP 0/1/2 или SSR</code></td><td class="used">исходная популяция (поколение 0); пример SSR — <a href="/upload-fixture/genotype_ssr.csv">genotype_ssr.csv</a>, SSR + гены Pi для пирамидирования — <a href="/upload-fixture/genotype_ssr_pi.csv">genotype_ssr_pi.csv</a></td></tr>
-              <tr><td><a href="/upload-fixture/predictions.csv">predictions.csv</a></td><td><code>id, gebv, uncertainty</code></td><td class="used">ваши GEBV (rrBLUP / BGLR / sommer) — отбор родителей поколения 0</td></tr>
+              <tr><td><a href="/upload-fixture/predictions.csv">predictions.csv</a></td><td><code>id, gebv, uncertainty</code></td><td class="used">ваши GEBV (rrBLUP / BGLR / sommer) — отбор родителей поколения 0; без фенотипов по ним же восстанавливаются эффекты маркеров</td></tr>
               <tr><td><a href="/upload-fixture/phenotype.csv">phenotype.csv</a></td><td><code>id, trait_value</code></td><td class="used">эффекты маркеров (rrBLUP) — архитектура признака из ваших данных</td></tr>
               <tr><td><a href="/upload-fixture/pedigree.csv">pedigree.csv</a></td><td><code>id, sire, dam</code></td><td class="shown">показывается в сводке, в расчёт пока не идёт</td></tr>
               <tr><td><a href="/upload-fixture/edits.csv">edits.csv</a></td><td><code>marker_id, target_allele, expected_effect</code></td><td class="shown">показывается в сводке, в расчёт пока не идёт</td></tr>
@@ -237,7 +238,7 @@ line_02,107,125/131,180,…</code></pre>
   </main>
 
   <footer class="footer">
-    <div class="wrap">BreedOS MVP v0.8.19 — симулятор слоя принятия решений, не лабораторный протокол. <a href="https://github.com/NikolayUvarov/breedos">Исходный код на GitHub</a>. <a href="/private">Private</a>.</div>
+    <div class="wrap">BreedOS MVP v0.8.20 — симулятор слоя принятия решений, не лабораторный протокол. <a href="https://unlearning.qublo.org/unlearning/">Учебник</a>. <a href="https://github.com/NikolayUvarov/breedos">Исходный код на GitHub</a>. <a href="/private">Private</a>.</div>
   </footer>
 
   <!-- Chart data: BreedOS v0.8.0 engine output (POST /api/simulate, core strategy set,

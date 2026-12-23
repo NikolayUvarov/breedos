@@ -23,7 +23,7 @@
       <span>Not a wet-lab protocol, not a guide-RNA designer, not a deployable recommendation without your own genotype/phenotype data and domain review. See <em>Model limitations</em> and <em>What could make this recommendation wrong?</em> in the decision report below.</span>
     </div>
     <div class="card" style="margin-bottom:18px">
-      <div class="kicker">MVP v0.8.19 — SSR markers · tetraploids · gene pyramiding (MAS, linked markers, MABC) · founder sets · linked genome · IBD inbreeding · calendar time · OCS · your phenotypes · climate G×E · SSD/DH lines · constraints · strategy comparison · Pareto · decision report · edit-vs-cross-vs-wait</div>
+      <div class="kicker">MVP v0.8.20 — SSR markers · tetraploids · gene pyramiding (MAS, linked markers, MABC) · founder sets · linked genome · IBD inbreeding · calendar time · OCS · your phenotypes · climate G×E · SSD/DH lines · constraints · strategy comparison · Pareto · decision report · edit-vs-cross-vs-wait</div>
       <h1 style="font-size:clamp(36px,5vw,62px); margin-bottom:12px">Selection Strategy Simulator</h1>
       <p class="lede">
         Compare selection strategies as an early decision engine: Monte Carlo replicates, neutral/random baselines, genomic selection mockups, OCS-like constraints, cross planning, Pareto trade-offs, risk probabilities, and minimal CRISPR-aware edit introgression.
@@ -97,7 +97,7 @@
                 or <strong>SSR allele sizes</strong> — one column per locus with <code>152/158</code> (or <code>152</code> for a homozygous call),
                 two columns per locus (<code>RM1_1,RM1_2</code> or <code>RM1_allele 1,RM1_allele 2</code>), packed <code>304304</code>, or a GenAlEx export; <code>,</code> <code>;</code> or tab separated, <code>0</code>/<code>999</code>/<code>NA</code> = missing; description columns (species, site, variety) are skipped.
                 Tetraploids: up to 4 alleles per cell or dosages 0–4. Gene columns <code>gene:Pi-1</code> (+/− or 0/1/2) are pyramiding targets.
-                Phenotypes (≥ 20 genotyped lines) set the trait architecture via rrBLUP; predictions drive the imported-GEBV strategy; pedigree and edits are shown but not used.
+                Phenotypes (≥ 20 genotyped lines) set the trait architecture via rrBLUP; predictions drive the imported-GEBV strategy and, without phenotypes, the trait architecture; pedigree and edits are shown but not used.
                 Fixture examples: <a href="/upload-fixture/genotype.csv">genotype</a> ·
                 <a href="/upload-fixture/genotype_ssr.csv">genotype (SSR)</a> ·
                 <a href="/upload-fixture/genotype_ssr_pi.csv">SSR + Pi genes</a> ·
@@ -677,7 +677,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>Rank</th><th>Locus</th><th>Effect</th><th>Allele freq.</th><th>Gain score</th><th>Risk</th><th>Edit / Cross / Wait</th><th>Decision</th><th>NGT</th>
+                  <th>Rank</th><th>Locus</th><th title="The allele the edit writes: 1 is the allele counted in the genotype table, 0 is the other one">Allele</th><th title="Gain per copy of that allele">Effect</th><th title="Founder frequency of that allele">Allele freq.</th><th>Gain score</th><th>Risk</th><th>Edit / Cross / Wait</th><th>Decision</th><th>NGT</th>
                 </tr>
               </thead>
               <tbody id="editTable"></tbody>

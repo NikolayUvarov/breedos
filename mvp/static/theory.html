@@ -19,6 +19,7 @@
     .theory .module-row { display: grid; grid-template-columns: 80px 1fr 100px; gap: 16px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--line); }
     .theory .module-row .ver { font-weight: 700; color: var(--accent); }
     .theory .module-row .status { color: var(--muted); font-size: 13px; text-align: right; }
+    @media (max-width: 600px) { .theory .module-row { grid-template-columns: 48px minmax(0, 1fr); } .theory .module-row .status { grid-column: 2; min-height: 0; margin-top: 0; text-align: left; } }
     .theory :target { background: rgba(143, 255, 209, 0.07); border-radius: 4px; padding: 2px 6px; margin: -2px -6px; }
   </style>
 </head>
@@ -30,6 +31,7 @@
       <a href="/demo">Demo</a>
       <a href="/datasets">Datasets</a>
       <a class="active" href="/theory">Theory</a>
+      <a href="https://unlearning.qublo.org/unlearning/">Textbook</a>
       <a href="/promptbio">Promptbio</a>
     </div>
   </nav>
@@ -176,7 +178,7 @@
   </main>
 
   <footer class="footer">
-    <div class="wrap">BreedOS MVP v0.8.19 — theory surface. <a href="https://github.com/NikolayUvarov/breedos">View source on GitHub</a>.</div>
+    <div class="wrap">BreedOS MVP v0.8.20 — theory surface. <a href="https://unlearning.qublo.org/unlearning/">Textbook</a> (molecular biology basics: <a href="https://unlearning.qublo.org/unlearning/learn/molbio/en">English</a>, <a href="https://unlearning.qublo.org/unlearning/learn/molbio/ru">Russian</a>). <a href="https://github.com/NikolayUvarov/breedos">View source on GitHub</a>.</div>
   </footer>
 </body>
 </html>

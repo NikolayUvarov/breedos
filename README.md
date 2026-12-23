@@ -40,7 +40,7 @@ BreedOS runs Monte Carlo simulations of a breeding population under competing se
 - **Optimum contribution selection (ΔF target)**: unequal parent contributions that maximise expected gain while holding the rate of inbreeding at `target_delta_f` per generation (default 1% ≈ Ne 50). It follows Meuwissen (1997), with coancestry from identity by descent. Contributions become exact gamete counts.
 - **Diversity-preserving**, **balanced**, **OCS-like** (gain under a similarity penalty), **cross planner** (distant mating pairs).
 - **Genomic selection mock**: prediction with a configurable accuracy (`genomic_accuracy`, default √h²) that decays as VG erodes. A placeholder for GBLUP / Bayesian / ML predictors.
-- **Imported GEBV**: generation-0 parents ranked by breeding values from your own rrBLUP / BGLR / sommer / AlphaSimR pipeline.
+- **Imported GEBV**: generation-0 parents ranked by breeding values from your own rrBLUP / BGLR / sommer / AlphaSimR pipeline. Without phenotypes, marker effects are back-solved from the same GEBVs (≥ 20 genotyped lines), so the simulated trait is the one they predict.
 - **CRISPR-enabled**: balanced + CRISPR seed and edit-aware introgression. Candidate edits are classified edit / cross / wait, with an EU NGT-1 / NGT-2 planning classification under Annex I (not legal advice).
 - **Ancestral introgression** for climate-stress scenarios. The landrace lines are enriched for stress-adapted alleles and depleted at yield-potential loci.
 - **Target-environment selection** (with a climate scenario): selection on the target mix of normal and stress seasons, instead of normal-season nurseries.

@@ -336,8 +336,12 @@ type FinalStats struct {
 }
 
 type EditCandidate struct {
-	Rank              int     `json:"rank"`
-	Locus             int     `json:"locus"`
+	Rank  int `json:"rank"`
+	Locus int `json:"locus"`
+	// v0.8.20. The allele the edit writes: 1 = the allele the table counts,
+	// 0 = the other one. Effect is the gain per copy of that allele and
+	// AlleleFrequency its founder frequency.
+	TargetAllele      int     `json:"target_allele"`
 	Effect            float64 `json:"effect"`
 	AlleleFrequency   float64 `json:"allele_frequency"`
 	ExpectedGainScore float64 `json:"expected_gain_score"`
@@ -359,10 +363,12 @@ type EditCandidate struct {
 // which held h² constant and flattered aggressive strategies. The
 // genomic-prediction error variance is fixed the same way.
 type runModel struct {
-	genome   *genomeMap
-	varEnv   float64
-	gsErrVar float64
-	sigmaA0  float64
+	genome *genomeMap
+	// v0.8.20. Marker effects were back-solved from the imported GEBVs.
+	traitFromGEBV bool
+	varEnv        float64
+	gsErrVar      float64
+	sigmaA0       float64
 	// v0.8.7 — Issue 38. Environmental variance for selection on the
 	// target-season value under G×E.
 	varEnvTarget float64
@@ -1002,6 +1008,19 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 			reportProgress(progress, 4, fmt.Sprintf("marker effects estimated from %d phenotyped lines (CV predictive ability %.2f)", sum.Phenotyped, sum.CVPredictiveAbility))
 		}
 	}
+	// v0.8.20 — Issue 49. Without usable phenotypes, imported GEBVs define
+	// the trait: a random synthetic trait has nothing to do with them, and
+	// selecting on them would look worthless whatever their quality.
+	if upload != nil && effectEstimate == nil {
+		est, sum, err := effectsFromPredictions(upload, datasetMeta.origCols, rand.New(rand.NewSource(req.Seed+effectsSeedOffset)))
+		if err != nil {
+			return SimResponse{}, fmt.Errorf("back-solve marker effects from the imported GEBVs: %w", err)
+		}
+		if est != nil {
+			effects, effectEstimate, effectsSource = est, sum, "backsolved_from_gebv"
+			reportProgress(progress, 4, fmt.Sprintf("marker effects back-solved from %d imported GEBVs (fit r = %.2f)", sum.Phenotyped, sum.FitCorrelation))
+		}
+	}
 	// v0.8.11. Pyramiding targets: named gene columns of the data, or
 	// synthetic genes in their own donor founders. Resistance genes do not
 	// act on the selected trait, so synthetic QTL effects there are removed.
@@ -1046,6 +1065,7 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 		effects = append(effects, make([]float64, len(genes))...)
 	}
 	model := newRunModel(req, gm, initial, effects)
+	model.traitFromGEBV = effectsSource == "backsolved_from_gebv"
 	model.targets = targets
 	model.genes = genes
 	// v0.8.13. Recurrent parent for backcrossing, and its genome share
@@ -1082,7 +1102,7 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 	baseFreq := alleleFreq(initial, req.Markers)
 	baseDiversity := diversityOf(baseFreq, gm.layout)
 	baseMean := meanGeneticValue(initial, metricEffects)
-	rareUsefulAtStart := rareUsefulLoci(baseFreq, metricEffects)
+	rareUsefulAtStart := rareUsefulLoci(baseFreq, metricEffects, gm.layout)
 	candidates := rankEditCandidates(baseFreq, withoutIndicators(editScaleEffects(metricEffects, effectEstimate != nil), gm.layout), req.CrisprEdits, baseDiversity)
 	// v0.8.9. Without an edit target (e.g. SSR-only data, where alleles are
 	// not edit targets) the CRISPR strategies would be balanced selection
@@ -1114,7 +1134,7 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 	results := simulateStrategiesDecisionEngine(req, strategies, model, initial, metricEffects, effects, gxe, baseFreq, baseDiversity, baseMean, rareUsefulAtStart, candidates, progress, snapshot)
 	annotateDecisionScores(results)
 	annotateFeasibility(req, results, baseDiversity)
-	decision := buildDecisionSummary(req, results, baseDiversity)
+	decision := buildDecisionSummary(req, results, baseDiversity, reportFacts{effectsSource: effectsSource, multiAllelic: gm.layout != nil, gxe: gxe != nil})
 	// v0.7.18 — Issue 13/15. Classify the planned edit set under the EU NGT
 	// regulation. Only attach when the user actually planned edits; otherwise
 	// the field is omitted from the JSON (omitempty).
@@ -1185,7 +1205,13 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 		notes = append(notes, fmt.Sprintf("Climate as G×E: %s in %.0f%% of seasons with a %.0f%% mean yield loss. Normal- and stress-season performance share %d QTL; %d act only in normal seasons (yield potential) and %d only under stress. Founder genetic correlation rg = %.2f (target %.2f). Strategies select in normal-season nurseries unless marked otherwise; gain is reported for the target mix of seasons.", req.Climate.Mode, 100*gxe.frequency, 100*gxe.loss, gxe.nShared, gxe.nNormal, gxe.nStress, gxe.founderRG, gxe.rg))
 		decision.KeyAssumptions = append(decision.KeyAssumptions, fmt.Sprintf("Climate stress modelled as genotype × environment interaction (rg = %.2f between normal and stress seasons), not as a uniform penalty.", gxe.founderRG))
 	}
-	if effectEstimate != nil {
+	if effectEstimate != nil && effectsSource == "backsolved_from_gebv" {
+		e := effectEstimate
+		notes = append(notes, fmt.Sprintf("Trait architecture from your GEBVs: no usable phenotypes were uploaded, so marker effects were back-solved from %d imported breeding values × %d markers (the effects reproduce the GEBVs with r = %.2f). GEBVs are shrunken predictions: genetic variance and response are understated, and lines the predictor ranks wrongly are ranked wrongly here too. Imported-GEBV selection keeps the configured prediction accuracy instead of being treated as exact. Gain is in GEBV units.", e.Phenotyped, e.Markers, e.FitCorrelation))
+		decision.KeyAssumptions = append(decision.KeyAssumptions, fmt.Sprintf("Marker effects back-solved from the imported GEBVs (fit r = %.2f), not synthetic QTL.", e.FitCorrelation))
+	} else if upload != nil && upload.Predictions != nil && effectEstimate == nil {
+		notes = append(notes, fmt.Sprintf("⚠ The simulated trait is synthetic: fewer than %d genotyped lines have a phenotype or an imported GEBV. The imported GEBVs do not describe this trait, so the result of imported-GEBV selection says nothing about their quality.", minPhenotypedForEffects))
+	} else if effectEstimate != nil {
 		e := effectEstimate
 		sub := ""
 		if e.SubsampledPhenotyped {
@@ -1348,7 +1374,11 @@ func buildNotes(req SimRequest, strategyCount int, baseDiversity float64, datase
 			acc = math.Sqrt(req.Heritability)
 			accSrc = "default √h², the same as phenotypic selection"
 		}
-		notes = append(notes, fmt.Sprintf("Genomic selection mock: prediction accuracy %.2f at generation 0 (%s), decaying as genetic variance erodes. Its real-world edge — a shorter breeding cycle — needs a time axis this version does not model yet.", acc, accSrc))
+		edge := "Its real-world edge is a shorter breeding cycle: set cycle_years and genomic_cycle_years to compare strategies per year."
+		if req.CycleYears > 0 && req.GenomicCycleYears > 0 {
+			edge = "Its shorter cycle is on the time axis of this run."
+		}
+		notes = append(notes, fmt.Sprintf("Genomic selection mock: prediction accuracy %.2f at generation 0 (%s), decaying as genetic variance erodes. %s", acc, accSrc, edge))
 	}
 	if req.StrategySet == "advanced" && len(req.Traits) == 0 {
 		notes = append(notes, fmt.Sprintf("Optimum contribution selection: target ΔF %.2f%% per generation (Ne ≈ %.0f). Contributions maximise c'g subject to c'Fc = θ + ΔF(1 − θ), with F the IBD coancestry among the top %d candidates by phenotype (Meuwissen 1997); realised ΔF is in the results.", 100*req.TargetDeltaF, neFromDeltaF(req.TargetDeltaF, req.Ploidy), ocsMaxCandidates))
@@ -1498,7 +1528,7 @@ type strategyTaskResult struct {
 	Result        StrategyResult
 }
 
-func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfig, model runModel, initial []organism, effects, selEffects []float64, gxe *gxeModel, baseFreq []float64, baseDiversity, baseMean float64, rareUsefulAtStart []int, candidates []EditCandidate, progress progressFunc, snapshot snapshotFunc) []StrategyResult {
+func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfig, model runModel, initial []organism, effects, selEffects []float64, gxe *gxeModel, baseFreq []float64, baseDiversity, baseMean float64, rareUsefulAtStart []usefulAllele, candidates []EditCandidate, progress progressFunc, snapshot snapshotFunc) []StrategyResult {
 	strategyCount := len(strategies)
 	jobCount := strategyCount * req.Replicates
 	resultsByStrategy := make([][]StrategyResult, strategyCount)
@@ -1579,7 +1609,7 @@ func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfi
 						}
 						seedAncestralLinesGxE(strategyPop, req.AncestralIntroPercent, selEffects, gxe, baseFreq, tol, ancRNG)
 					} else {
-						seedAncestralLines(strategyPop, req.AncestralIntroPercent, req.Markers, ancRNG)
+						seedAncestralLines(strategyPop, req.AncestralIntroPercent, selEffects, ancRNG)
 					}
 					// v0.8.9: per-marker re-rolls break one-hot SSR loci; redraw
 					// them from the founder allele frequencies.
@@ -1946,7 +1976,7 @@ func constraintsAppliedList(req SimRequest) []string {
 	return out
 }
 
-func buildDecisionSummary(req SimRequest, results []StrategyResult, baseDiversity float64) DecisionSummary {
+func buildDecisionSummary(req SimRequest, results []StrategyResult, baseDiversity float64, facts reportFacts) DecisionSummary {
 	if len(results) == 0 {
 		return DecisionSummary{}
 	}
@@ -2055,11 +2085,11 @@ func buildDecisionSummary(req SimRequest, results []StrategyResult, baseDiversit
 	}
 	d.Tradeoffs = buildTradeoffs(results, best, bestGain, lowest, pareto)
 	d.AvoidStrategies = buildAvoidList(results)
-	d.KeyAssumptions = buildKeyAssumptions(req)
+	d.KeyAssumptions = buildKeyAssumptions(req, facts)
 	d.MissingDataWarnings = buildMissingDataWarnings(req, baseDiversity)
 	d.NextAnalysis = buildNextAnalysis(req, results, best, bestGain, pareto)
 	d.HonestyBanner = buildHonestyBanner(req)
-	d.Limitations = buildLimitations(req)
+	d.Limitations = buildLimitations(req, facts)
 	d.WhatCouldBeWrong = buildWhatCouldBeWrong(req, results, best, bestGain)
 	d.SummaryText = buildSummaryText(req, d, best, bestGain, lowest)
 	return d
@@ -2147,14 +2177,38 @@ func buildAvoidList(results []StrategyResult) []AvoidEntry {
 	return out
 }
 
-func buildKeyAssumptions(req SimRequest) []string {
+// reportFacts is what a run did that the request alone does not show; the
+// report's statements about data and model scope depend on it (v0.8.20).
+type reportFacts struct {
+	effectsSource string // synthetic_qtl, estimated_from_phenotype, backsolved_from_gebv
+	multiAllelic  bool
+	gxe           bool
+}
+
+// founderKind says where the founder genotypes came from: "upload",
+// "dataset" (real genotypes) or "synthetic" (generated, including the
+// synthetic Holstein-style set).
+func founderKind(req SimRequest) string {
+	switch {
+	case req.Upload != "":
+		return "upload"
+	case datasetSelected(req.Dataset) && !strings.EqualFold(req.Dataset, "holstein_synthetic"):
+		return "dataset"
+	}
+	return "synthetic"
+}
+
+func buildKeyAssumptions(req SimRequest, facts reportFacts) []string {
 	founderStmt := "Synthetic population; no real genotype or phenotype data ingested."
-	if datasetSelected(req.Dataset) {
+	switch founderKind(req) {
+	case "upload":
+		founderStmt = "Founder genotypes come from your uploaded table; subsequent generations (selection, recombination, mutation) are simulated."
+	case "dataset":
 		founderStmt = fmt.Sprintf("Founder genotypes loaded from real-data dataset '%s'; subsequent generations (selection, recombination, mutation) are still simulated.", req.Dataset)
 	}
 	out := []string{
 		founderStmt,
-		"Mock genomic-selection signal; production genomic prediction (GBLUP/Bayesian/ML) not yet integrated.",
+		"Genomic selection inside the simulation is a signal with a set accuracy, not a prediction model retrained every cycle.",
 		"Additive trait architecture; no dominance or epistasis modelled.",
 		fmt.Sprintf("Heritability h² = %.2f in the founders with environmental variance fixed thereafter (realised h² falls as genetic variance erodes); selection percent = %g%% every generation.", req.Heritability, req.SelectionPercent),
 		"Linked genome: markers on chromosomes with a genetic map, Poisson crossovers (Haldane). Inbreeding F = identity by descent relative to the founder generation.",
@@ -2262,29 +2316,61 @@ func mostBinding(counts map[string]int, total int) string {
 
 func buildHonestyBanner(req SimRequest) string {
 	first := "Decision-layer simulator on synthetic data"
-	if datasetSelected(req.Dataset) {
+	switch founderKind(req) {
+	case "upload":
+		first = "Decision-layer simulator on your uploaded founder genotypes with simulated selection/recombination/mutation"
+	case "dataset":
 		first = fmt.Sprintf("Decision-layer simulator on real founder genotypes (%s) with synthetic selection/recombination/mutation", req.Dataset)
 	}
 	parts := []string{first}
 	if req.CrisprEnabled {
 		parts = append(parts, "minimal CRISPR demo (not guide design, not wet-lab protocol)")
 	}
-	parts = append(parts, "not a deployable recommendation without your own genotype/phenotype data and domain review")
+	if founderKind(req) == "upload" {
+		parts = append(parts, "not a deployable recommendation without validation against your program's own results and domain review")
+	} else {
+		parts = append(parts, "not a deployable recommendation without your own genotype/phenotype data and domain review")
+	}
 	return strings.Join(parts, " — ") + "."
 }
 
-func buildLimitations(req SimRequest) []string {
-	germplasmStmt := "No real germplasm, pedigree, or field-trial data ingested — every run uses a generated synthetic population."
-	if datasetSelected(req.Dataset) {
+func buildLimitations(req SimRequest, facts reportFacts) []string {
+	germplasmStmt := "No real germplasm, pedigree, or field-trial data ingested — this run uses a generated synthetic population."
+	switch founderKind(req) {
+	case "upload":
+		germplasmStmt = "Your genotypes are the starting generation only; selection, recombination and mutation afterwards are simulated, and an uploaded pedigree is not used."
+	case "dataset":
 		germplasmStmt = "Real founder genotypes are loaded for the starting generation, but selection / recombination / mutation in subsequent generations are still simulated — there is no real field-trial or pedigree data driving the trajectory."
 	}
+	ploidyStmt := "Diploid"
+	if req.Ploidy > 2 {
+		ploidyStmt = "Autotetraploid (random bivalent pairing, no double reduction)"
+	}
+	markerStmt := "biallelic markers"
+	if facts.multiAllelic {
+		markerStmt = "multi-allelic (SSR) loci"
+	}
+	gxeStmt := "No genotype-by-environment (GxE) interaction; trait expression treated as environment-invariant."
+	switch {
+	case facts.gxe:
+		gxeStmt = "GxE has two season types (normal and stress) with one genetic correlation; no location or year effects, and the correlation is assumed, not estimated from your trials."
+	case req.Climate != nil && len(req.Traits) > 0:
+		gxeStmt = "Climate stress in multi-trait runs is a uniform yield penalty, not a genotype-by-environment (GxE) interaction: it cannot change which genotypes are best."
+	}
+	predictorStmt := "The trait is a random synthetic architecture and the genomic predictor a signal with a set accuracy; no prediction model (GBLUP / Bayesian / ML) was fitted to data."
+	switch facts.effectsSource {
+	case "estimated_from_phenotype":
+		predictorStmt = "Marker effects were estimated once from your phenotypes (SNP-BLUP) and are then treated as true; the model is not retrained as the population changes."
+	case "backsolved_from_gebv":
+		predictorStmt = "Marker effects were back-solved once from your GEBVs and are then treated as true; the model is not retrained as the population changes."
+	}
 	out := []string{
-		"Diploid biallelic markers; no copy-number variation, no structural variants.",
+		ploidyStmt + ", " + markerStmt + "; no copy-number variation, no structural variants.",
 		"Recombination follows a genetic map with Poisson crossovers (Haldane, no crossover interference); without dataset positions the map is synthetic (evenly spaced markers on equal-length chromosomes).",
 		programStructureLimitation(req),
 		"Additive trait architecture only; no dominance, no epistasis, no pleiotropy.",
-		"No genotype-by-environment (GxE) interaction; trait expression treated as environment-invariant.",
-		"No production genomic-prediction model (GBLUP / Bayesian / ML); the predictor is a mock signal for demonstration only.",
+		gxeStmt,
+		predictorStmt,
 		germplasmStmt,
 		"Risk thresholds are user-set, not learned from program history.",
 	}
@@ -2347,8 +2433,9 @@ func buildNextAnalysis(req SimRequest, results []StrategyResult, best, bestGain 
 
 func buildSummaryText(req SimRequest, d DecisionSummary, best, bestGain, lowest StrategyResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "BreedOS decision report (synthetic; N=%d, replicates=%d, generations=%d). ",
-		req.PopulationSize, req.Replicates, req.Generations)
+	source := map[string]string{"upload": "uploaded founders", "dataset": "founders from " + req.Dataset, "synthetic": "synthetic"}[founderKind(req)]
+	fmt.Fprintf(&b, "BreedOS decision report (%s; N=%d, replicates=%d, generations=%d). ",
+		source, req.PopulationSize, req.Replicates, req.Generations)
 	fmt.Fprintf(&b, "Recommended (risk-adjusted): %s (score %.4f, rank #%d). ", best.Name, best.Final.RiskAdjustedScore, best.Final.DecisionRank)
 	fmt.Fprintf(&b, "Max gain: %s (%.4f). Lowest risk: %s (combined risk %.4f). ", bestGain.Name, bestGain.Final.GeneticGain, lowest.Name, combinedRisk(lowest.Final))
 	if len(d.ConstraintsApplied) > 0 {
@@ -2765,7 +2852,7 @@ func clonePopulation(pop []organism) []organism {
 	return out
 }
 
-func simulateStrategy(req SimRequest, cfg strategyConfig, model runModel, pop []organism, effects, selEffects []float64, baseFreq []float64, baseDiversity, baseMean float64, rareUsefulAtStart []int, rng *rand.Rand, progress func(gen int, pop []organism)) StrategyResult {
+func simulateStrategy(req SimRequest, cfg strategyConfig, model runModel, pop []organism, effects, selEffects []float64, baseFreq []float64, baseDiversity, baseMean float64, rareUsefulAtStart []usefulAllele, rng *rand.Rand, progress func(gen int, pop []organism)) StrategyResult {
 	metrics := make([]MetricPoint, 0, req.Generations+1)
 	mc := metricContext{effects: effects, baseFreq: baseFreq, baseDiversity: baseDiversity, baseMean: baseMean, sigmaA0: model.sigmaA0, rareUsefulAtStart: rareUsefulAtStart, betweenLines: lineBreeding(req), layout: model.genome.layout, targets: model.targets, genes: model.genes, recurrent: model.recurrentSet}
 	metrics = append(metrics, computeMetrics(0, pop, mc, 0))
@@ -2874,6 +2961,22 @@ func selectParents(pop []organism, effects []float64, req SimRequest, cfg strate
 			zRP[i] = (shares[i] - meanR) / stdR
 		}
 	}
+	// v0.8.20. Imported GEBVs keep their own origin and scale (rrBLUP output
+	// is centred on 0), so they are standardised by their own moments. Until
+	// v0.8.19 the simulator's trait mean and SD were used, which put every
+	// predicted line above, or below, every line without a prediction.
+	var meanI, stdI float64
+	if cfg.Rule == "imported_gebv" && gen == 1 {
+		known := make([]float64, 0, n)
+		for i := 0; i < n && i < len(cfg.Gen0GEBV); i++ {
+			if !math.IsNaN(cfg.Gen0GEBV[i]) {
+				known = append(known, cfg.Gen0GEBV[i])
+			}
+		}
+		var varI float64
+		meanI, varI = meanVar(known)
+		stdI = math.Sqrt(math.Max(varI, 1e-9))
+	}
 	scored := make([]scoredIndividual, n)
 	for i := range pop {
 		phenotype := phenotypes[i]
@@ -2913,13 +3016,13 @@ func selectParents(pop []organism, effects []float64, req SimRequest, cfg strate
 			score = (genomicPred - meanG) / stdG
 		case "imported_gebv":
 			if importedAvailable {
-				// Standardise the imported GEBV against the simulator's
-				// population statistics so scores live on the same scale
-				// as zTrait / zNovelty. Reuses meanG/stdG (the
-				// simulator's true-trait moments) as the reference
-				// frame; the imported predictor is assumed to estimate
-				// the same underlying breeding value.
-				score = (importedGEBV - meanG) / stdG
+				score = (importedGEBV - meanI) / stdI
+				if model.traitFromGEBV {
+					// The trait was built from these GEBVs, so they would
+					// be perfectly accurate in the simulation. They are
+					// not in the field: keep the configured accuracy.
+					score += rng.NormFloat64() * stdGSErr / stdG
+				}
 			} else {
 				// Gen ≥ 1 OR missing prediction for this individual:
 				// fall back to internal genomic scoring (NOT phenotype,
@@ -3098,7 +3201,7 @@ type metricContext struct {
 	baseFreq          []float64
 	baseDiversity     float64
 	baseMean, sigmaA0 float64
-	rareUsefulAtStart []int
+	rareUsefulAtStart []usefulAllele
 	betweenLines      bool            // v0.8.8: coancestry among lines (line breeding)
 	layout            *locusLayout    // v0.8.9: multi-allelic loci
 	targets           []int           // v0.8.11: pyramiding target markers
@@ -3244,32 +3347,69 @@ func stddev(vals []float64) float64 {
 	_, variance := meanVar(vals)
 	return math.Sqrt(math.Max(0, variance))
 }
-func rareUsefulLoci(freq []float64, effects []float64) []int {
+
+// usefulAllele names the favourable allele of a marker: the counted allele
+// (1) where the effect is positive, the other one (0) where it is negative.
+type usefulAllele struct {
+	locus  int
+	allele uint8
+}
+
+func (u usefulAllele) freq(freq []float64) float64 {
+	if u.allele == 0 {
+		return 1 - freq[u.locus]
+	}
+	return freq[u.locus]
+}
+
+// favourableAllele returns the favourable allele of marker m and the gain
+// per copy of it. v0.8.20: which allele a table counts (REF or ALT) is
+// arbitrary, so a marker with a negative effect has a favourable allele too
+// — the uncounted one. Until v0.8.19 such markers were skipped, and the
+// rare-allele risk and the edit list changed when a table was recoded. ok is
+// false without an effect, and for a negative effect of an SSR allele: the
+// absence of one allele among many is not an allele.
+func favourableAllele(effects []float64, m int, layout *locusLayout) (u usefulAllele, gain float64, ok bool) {
+	switch e := effects[m]; {
+	case e > 0:
+		return usefulAllele{m, 1}, e, true
+	case e < 0 && !layout.isIndicator(m):
+		return usefulAllele{m, 0}, -e, true
+	}
+	return usefulAllele{}, 0, false
+}
+
+// rareUsefulLoci lists favourable alleles at founder frequency 0.02–0.25.
+func rareUsefulLoci(freq []float64, effects []float64, layout *locusLayout) []usefulAllele {
 	// v0.8.6: with dense estimated effects (Issue 37) "useful" means the top
-	// decile of positive effects, not every marker with a tiny effect.
+	// decile of effects, not every marker with a tiny effect.
 	thr := 0.0
-	var pos []float64
-	for _, e := range effects {
-		if e > 0 {
-			pos = append(pos, e)
+	gains := make([]float64, 0, len(effects))
+	for m := range effects {
+		if _, g, ok := favourableAllele(effects, m, layout); ok {
+			gains = append(gains, g)
 		}
 	}
-	if len(pos) > len(effects)/5 {
-		sort.Float64s(pos)
-		thr = pos[len(pos)*9/10]
+	if len(gains) > 2*len(effects)/5 {
+		sort.Float64s(gains)
+		thr = gains[len(gains)*9/10]
 	}
-	out := make([]int, 0)
-	for i := range freq {
-		if effects[i] > thr && freq[i] > 0.02 && freq[i] < 0.25 {
-			out = append(out, i)
+	out := make([]usefulAllele, 0)
+	for m := range freq {
+		u, g, ok := favourableAllele(effects, m, layout)
+		if !ok || g <= thr {
+			continue
+		}
+		if q := u.freq(freq); q > 0.02 && q < 0.25 {
+			out = append(out, u)
 		}
 	}
 	return out
 }
-func countRareUsefulLost(freq []float64, loci []int) int {
+func countRareUsefulLost(freq []float64, loci []usefulAllele) int {
 	lost := 0
-	for _, idx := range loci {
-		if idx >= 0 && idx < len(freq) && freq[idx] < 0.01 {
+	for _, u := range loci {
+		if u.locus < len(freq) && u.freq(freq) < 0.01 {
 			lost++
 		}
 	}
@@ -3284,18 +3424,18 @@ func rankEditCandidates(freq []float64, effects []float64, maxEdits int, baseDiv
 		return nil
 	}
 	type item struct {
-		locus int
-		score float64
+		target usefulAllele
+		gain   float64
+		score  float64
 	}
 	items := make([]item, 0)
 	for i := range effects {
-		if effects[i] <= 0 {
+		u, gain, ok := favourableAllele(effects, i, nil)
+		if !ok {
 			continue
 		}
-		p := freq[i]
-		score := effects[i] * (1.0 - p)
-		if score > 0 {
-			items = append(items, item{i, score})
+		if score := gain * (1.0 - u.freq(freq)); score > 0 {
+			items = append(items, item{u, gain, score})
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].score > items[j].score })
@@ -3304,12 +3444,12 @@ func rankEditCandidates(freq []float64, effects []float64, maxEdits int, baseDiv
 	}
 	out := make([]EditCandidate, 0, len(items))
 	for rank, it := range items {
-		p := freq[it.locus]
+		p := it.target.freq(freq)
 		risk := "low"
 		if p < 0.05 {
 			risk = "medium: avoid single-founder bottleneck"
 		}
-		if effects[it.locus] > 1.4 && p < 0.10 {
+		if it.gain > 1.4 && p < 0.10 {
 			risk = "medium-high: validate pleiotropy and background effects"
 		}
 		decision := "seed edit into limited founders, then test under balanced selection"
@@ -3319,7 +3459,7 @@ func rankEditCandidates(freq []float64, effects []float64, maxEdits int, baseDiv
 		// v0.7.27 — Issue 07. Structured class derived from the rule
 		// engine. The legacy `decision` string above is kept aligned
 		// so clients that only render it still get a sane summary.
-		cls := classifyEditCandidate(effects[it.locus], p, baseDiversity)
+		cls := classifyEditCandidate(it.gain, p, baseDiversity)
 		switch cls.Class {
 		case "edit":
 			decision = "seed edit into limited founders, then test under balanced selection"
@@ -3328,21 +3468,25 @@ func rankEditCandidates(freq []float64, effects []float64, maxEdits int, baseDiv
 		case "wait":
 			decision = "defer edit — validate effect, restore diversity, or let selection complete the lift"
 		}
-		out = append(out, EditCandidate{Rank: rank + 1, Locus: it.locus, Effect: round4(effects[it.locus]), AlleleFrequency: round4(p), ExpectedGainScore: round4(it.score), DiversityRisk: risk, Decision: decision, Classification: &cls})
+		out = append(out, EditCandidate{Rank: rank + 1, Locus: it.target.locus, TargetAllele: int(it.target.allele), Effect: round4(it.gain), AlleleFrequency: round4(p), ExpectedGainScore: round4(it.score), DiversityRisk: risk, Decision: decision, Classification: &cls})
 	}
 	return out
 }
 
-// setHomozygous makes o carry the counted allele on every strand at m.
-func setHomozygous(o *organism, m int) {
+// setHomozygous makes o carry allele a on every strand at m.
+func setHomozygous(o *organism, m int, a uint8) {
 	if o.strands != nil {
 		for s := range o.strands {
-			o.strands[s][m>>6] |= 1 << (uint(m) & 63)
+			if a == 1 {
+				o.strands[s][m>>6] |= 1 << (uint(m) & 63)
+			} else {
+				o.strands[s][m>>6] &^= 1 << (uint(m) & 63)
+			}
 		}
-		o.geno[m] = uint8(len(o.strands))
+		o.geno[m] = a * uint8(len(o.strands))
 		return
 	}
-	o.geno[m] = 2
+	o.geno[m] = 2 * a
 }
 
 func applyCrisprSeed(pop []organism, edits []EditCandidate, introPercent float64, rng *rand.Rand) {
@@ -3361,7 +3505,7 @@ func applyCrisprSeed(pop []organism, edits []EditCandidate, introPercent float64
 		ind := perm[i]
 		for _, edit := range edits {
 			if edit.Locus >= 0 && edit.Locus < len(pop[ind].geno) {
-				setHomozygous(&pop[ind], edit.Locus)
+				setHomozygous(&pop[ind], edit.Locus, uint8(edit.TargetAllele))
 			}
 		}
 	}

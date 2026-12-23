@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.20] - 2026-12-23
+
+A correctness release. **Results change for the same seed** in the cases
+marked with ⚠; everything else in a report stays as it was. Checked on
+three seeds: in advanced runs without edits, synthetic and wheat, every
+strategy keeps its genetic gain and the recommendation is the same; on the
+synthetic population the "rare useful alleles lost" count goes up. Runs
+with candidate edits change, and the recommended strategy can change too.
+
+### Fixed — the report now describes the run it belongs to
+
+- A run on uploaded genotypes said "Synthetic population; no real
+  genotype or phenotype data ingested", a climate run said "No GxE", a
+  tetraploid or SSR run said "Diploid biallelic markers". The assumptions,
+  the limitations, the banner and the summary line now follow the run:
+  founders (synthetic / built-in dataset / upload), ploidy, marker type,
+  GxE, and where the marker effects came from.
+
+### Fixed — uploads
+
+- ⚠ Multi-trait runs ignored the upload and simulated a synthetic
+  population without saying so. They now start from the uploaded
+  genotypes; an expired upload is an error. The traits stay synthetic, and
+  a note says so.
+- ⚠ Imported GEBVs were standardised with the simulator's trait mean and
+  SD, so lines with a prediction ranked above (or below) all lines without
+  one. They are now standardised by their own mean and SD.
+- ⚠ Without usable phenotypes the simulated trait was random and unrelated
+  to the imported GEBVs, so selection on them looked worthless whatever
+  their quality. Marker effects are now back-solved from the GEBVs of the
+  genotyped lines (at least 20); with fewer, a warning says that the
+  strategy's result means nothing.
+- ⚠ The rrBLUP penalty used Σ 2pq, the genotype variance under
+  Hardy–Weinberg proportions. In inbred lines the variance is twice that,
+  and the effects were shrunk as if h² were lower than stated. The
+  penalty now uses the observed variance.
+
+### Fixed — results no longer depend on allele coding
+
+- ⚠ Rare favourable alleles and candidate edits were looked for only where
+  the counted allele raises the trait. Swapping REF and ALT in a table
+  changed the "rare useful alleles lost" metric and the edit list. Markers
+  with a negative effect now count too, with the other allele as the
+  favourable one. `candidate_edits[].target_allele` (0 or 1) says which
+  allele the edit writes; the demo table has a column for it.
+- ⚠ Ancestral lines drew the favourable allele at the same bias at
+  negative-effect markers, so on average they were no worse than modern
+  founders. They now carry the yield cost they are meant to have.
+
+### Fixed — multi-trait runs
+
+- ⚠ CRISPR strategies ran without any edits and the ancestral strategy
+  without ancestral lines; both are now seeded as in single-trait runs.
+- ⚠ Per-trait trajectories, per-trait gain and the multi-trait Pareto
+  front came from replicate 0; they are now averages over replicates.
+
+### Fixed — other
+
+- Data race in `GET /api/sensitivity/status` while a sweep was running.
+- The OCS reference: Meuwissen 1997 is J. Anim. Sci. 75:934.
+- `/theory` no longer scrolls sideways on a phone.
+
+### Added
+
+- Links to the interactive textbook (molecular biology basics) in the
+  navigation and footer of the landing pages and `/theory`.
+
 ## [0.8.19] - 2026-10-24
 
 ### Added — the VIR sorghum SSR collection as a built-in dataset

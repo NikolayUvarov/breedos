@@ -296,8 +296,13 @@ func sensitivityStatusHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing id", http.StatusBadRequest)
 		return
 	}
+	// Copy under the lock: the worker keeps updating the job (v0.8.20).
 	sensJobStore.Lock()
-	job, ok := sensJobStore.Jobs[id]
+	stored, ok := sensJobStore.Jobs[id]
+	var job sensJob
+	if ok {
+		job = *stored
+	}
 	sensJobStore.Unlock()
 	if !ok {
 		http.Error(w, "job not found", http.StatusNotFound)

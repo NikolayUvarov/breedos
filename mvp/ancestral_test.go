@@ -28,7 +28,7 @@ func TestSeedAncestralLines_RewritesLastK(t *testing.T) {
 		}
 		pop[i] = organism{geno: g}
 	}
-	seedAncestralLines(pop, 15.0, markers, rng)
+	seedAncestralLines(pop, 15.0, make([]float64, markers), rng)
 	// Expected K = round(20 × 0.15) = 3 → the last 3 organisms are rewritten.
 	for i := 0; i < 17; i++ {
 		for m := 0; m < markers; m++ {
@@ -64,7 +64,7 @@ func TestSeedAncestralLines_LowersMeanAlleleCount(t *testing.T) {
 		}
 		pop[i] = organism{geno: g}
 	}
-	seedAncestralLines(pop, 25.0, markers, rng) // K = 25 ancestrals.
+	seedAncestralLines(pop, 25.0, make([]float64, markers), rng) // K = 25 ancestrals.
 	// Mean allele count over ancestrals should be < the modern baseline
 	// of 1.0 (expected 2 × 0.30 = 0.60 with the AncestralAlleleBias).
 	sum := 0
@@ -94,7 +94,7 @@ func TestSeedAncestralLines_ZeroPercentNoOp(t *testing.T) {
 		}
 		pop[i] = organism{geno: g}
 	}
-	seedAncestralLines(pop, 0, 50, rng)
+	seedAncestralLines(pop, 0, make([]float64, 50), rng)
 	for i, o := range pop {
 		for m, v := range o.geno {
 			if v != 2 {

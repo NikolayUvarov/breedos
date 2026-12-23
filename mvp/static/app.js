@@ -984,7 +984,7 @@ function renderSummary(data, prev) {
 
 function renderEditTable(edits, ngt) {
   if (!edits.length) {
-    byId('editTable').innerHTML = '<tr><td colspan="9">No candidate edits returned.</td></tr>';
+    byId('editTable').innerHTML = '<tr><td colspan="10">No candidate edits returned.</td></tr>';
     return;
   }
   // v0.7.18 — Issue 14. The NGT classification is set-level (one verdict
@@ -995,6 +995,7 @@ function renderEditTable(edits, ngt) {
     <tr>
       <td>${e.rank}</td>
       <td>${e.locus}</td>
+      <td>${e.target_allele ?? 1}</td>
       <td>${fmt(e.effect)}</td>
       <td>${fmt(e.allele_frequency)}</td>
       <td>${fmt(e.expected_gain_score)}</td>

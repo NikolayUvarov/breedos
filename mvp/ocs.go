@@ -12,7 +12,7 @@ package main
 // where θ_t is the current population coancestry (IBD relative to the
 // founders) and F is the coancestry matrix among candidates, computed from
 // the founder-haplotype labels that genome.go tracks. The Lagrangian
-// solution is Meuwissen (1997, Genet. Sel. Evol. 29:497):
+// solution is Meuwissen (1997, J. Anim. Sci. 75:934):
 //
 //	c = F⁻¹(g − μ1) / λ,   λ = √((d − b²/a) / (C − 1/a)),   μ = (b − λ) / a
 //

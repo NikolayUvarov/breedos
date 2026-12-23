@@ -292,7 +292,7 @@ func selectParentsMultiTrait(pop []organism, effects [][]float64, traits []Trait
 
 // simulateMultiTraitStrategy runs one strategy × replicate trajectory.
 // Per-trait metrics are computed alongside the aggregate MetricPoint.
-func simulateMultiTraitStrategy(req SimRequest, cfg strategyConfig, mm multiTraitModel, pop []organism, effects [][]float64, traits []TraitConfig, baseFreq []float64, baseDiversity float64, baseMeansPerTrait []float64, rareUsefulAtStart []int, rng *rand.Rand) StrategyResult {
+func simulateMultiTraitStrategy(req SimRequest, cfg strategyConfig, mm multiTraitModel, pop []organism, effects [][]float64, traits []TraitConfig, baseFreq []float64, baseDiversity float64, baseMeansPerTrait []float64, rareUsefulAtStart []usefulAllele, rng *rand.Rand) StrategyResult {
 	T := len(traits)
 	// Aggregate metric path uses the first trait as the "headline" trait
 	// (consistent with how a single-trait run reports gain). Per-trait
@@ -455,7 +455,32 @@ func runMultiTraitSimulation(req SimRequest, progress progressFunc, snapshot sna
 
 	var initial []organism
 	var datasetMeta *loadedDataset
-	if datasetSelected(req.Dataset) {
+	if req.Upload != "" {
+		// v0.8.20. The upload was silently ignored here: the run used a
+		// synthetic population and did not say so.
+		up, ok := getUpload(req.Upload)
+		if !ok {
+			return SimResponse{}, fmt.Errorf("upload %q not found or expired (uploads live for %s)", req.Upload, uploadTTL)
+		}
+		if up.Genotype == nil || up.Genotype.dataset == nil {
+			return SimResponse{}, fmt.Errorf("upload %q has no genotype", req.Upload)
+		}
+		if up.Genotype.dataset.ploidy > 2 {
+			return SimResponse{}, errors.New("multi-trait runs are diploid only for now; tetraploid data runs single-trait")
+		}
+		ds := subsampleDataset(up.Genotype.dataset, req.PopulationSize, req.Markers, rng)
+		req.PopulationSize = len(ds.individuals)
+		req.Markers = ds.markerCount
+		datasetMeta = ds
+		initial = clonePopulation(ds.individuals)
+		// A trait cannot have more QTL than the table has markers.
+		req.Traits = append([]TraitConfig(nil), req.Traits...)
+		for t := range req.Traits {
+			if req.Traits[t].QTLCount > req.Markers {
+				req.Traits[t].QTLCount = req.Markers
+			}
+		}
+	} else if datasetSelected(req.Dataset) {
 		ds, err := loadDataset(req.Dataset)
 		if err != nil {
 			return SimResponse{}, fmt.Errorf("load dataset %q: %w", req.Dataset, err)
@@ -491,8 +516,8 @@ func runMultiTraitSimulation(req SimRequest, progress progressFunc, snapshot sna
 	for t := 0; t < T; t++ {
 		baseMeans[t] = meanGeneticValue(initial, effects[t])
 	}
-	rareUsefulAtStart := rareUsefulLoci(baseFreq, effects[0])
-	candidates := rankEditCandidates(baseFreq, effects[0], req.CrisprEdits, baseDiversity)
+	rareUsefulAtStart := rareUsefulLoci(baseFreq, effects[0], gm.layout)
+	candidates := rankEditCandidates(baseFreq, withoutIndicators(effects[0], gm.layout), req.CrisprEdits, baseDiversity)
 
 	reportProgress(progress, 5, fmt.Sprintf("multi-trait population + effects ready (T=%d traits)", T))
 
@@ -504,6 +529,25 @@ func runMultiTraitSimulation(req SimRequest, progress progressFunc, snapshot sna
 		for r := 0; r < req.Replicates; r++ {
 			pop := clonePopulation(initial)
 			subRng := rand.New(rand.NewSource(req.Seed + int64(si*req.Replicates+r+1)))
+			// v0.8.20. Edits and ancestral lines were never put into the
+			// population here: the CRISPR strategies ran without edits, and
+			// the ancestral one got its climate discount at no cost.
+			if cfg.UseCrisprSeed {
+				editSet := candidates
+				if cfg.ConservativeEdits {
+					editSet = conservativeEditCandidates(candidates)
+				}
+				applyCrisprSeed(pop, editSet, req.CrisprIntroPercent, rand.New(rand.NewSource(req.Seed+int64(900000+si*1009+r*97))))
+			}
+			if cfg.UseAncestralSeed {
+				ancRNG := rand.New(rand.NewSource(req.Seed + int64(700000+si*1013+r*103)))
+				seedAncestralLines(pop, req.AncestralIntroPercent, effects[0], ancRNG)
+				if gm.layout != nil {
+					for i := len(pop) - ancestralCount(len(pop), req.AncestralIntroPercent); i < len(pop); i++ {
+						resampleMultiallelic(&pop[i], gm.layout, baseFreq, ancRNG)
+					}
+				}
+			}
 			res := simulateMultiTraitStrategy(req, cfg, mm, pop, effects, req.Traits, baseFreq, baseDiversity, baseMeans, rareUsefulAtStart, subRng)
 			reps[cfg.Code] = append(reps[cfg.Code], res)
 			done++
@@ -514,12 +558,12 @@ func runMultiTraitSimulation(req SimRequest, progress progressFunc, snapshot sna
 	}
 	for _, cfg := range strategies {
 		agg := aggregateReplicates(req, cfg, reps[cfg.Code], baseDiversity)
-		// aggregateReplicates only sees the aggregate metrics; copy the
-		// per-trait metrics from replicate 0 (the metrics are per-organism
-		// averages — replicate 0 is representative enough for the chart).
+		// aggregateReplicates only sees the aggregate metrics. v0.8.20: the
+		// per-trait trajectories are averaged over replicates like them;
+		// they used to be replicate 0, so per-trait gain and the
+		// multi-trait Pareto front rested on a single run.
 		if len(reps[cfg.Code]) > 0 {
-			agg.PerTraitMetrics = reps[cfg.Code][0].PerTraitMetrics
-			agg.SelectionIndex = reps[cfg.Code][0].SelectionIndex
+			agg.PerTraitMetrics, agg.SelectionIndex = averagePerTrait(reps[cfg.Code])
 			// v0.7.24 — Issue 28. Apply climate penalty to each per-trait
 			// trajectory so PerTraitGain (computed from the last point of
 			// each trajectory below) and chart values reflect the penalty.
@@ -539,7 +583,7 @@ func runMultiTraitSimulation(req SimRequest, progress progressFunc, snapshot sna
 	// the user, but the non-dominance outline reflects full N-D dominance.
 	annotateMultiTraitPareto(results, T)
 	annotateFeasibility(req, results, baseDiversity)
-	decision := buildDecisionSummary(req, results, baseDiversity)
+	decision := buildDecisionSummary(req, results, baseDiversity, reportFacts{effectsSource: "synthetic_qtl", multiAllelic: gm.layout != nil})
 	if req.CrisprEnabled && req.CrisprEdits > 0 && len(candidates) > 0 {
 		c := ClassifyEditSet(candidates, req.NGT)
 		decision.NGT = &c
@@ -587,5 +631,53 @@ func runMultiTraitSimulation(req SimRequest, progress progressFunc, snapshot sna
 	reportProgress(progress, 98, "building response")
 	notes := buildNotes(req, len(strategies), baseDiversity, datasetMeta, gm)
 	notes = append(notes, fmt.Sprintf("Multi-trait MVP (Issue 18): %d traits with weighted selection-index truncation. OCS-like with similarity penalty is not implemented in the multi-trait path yet — strategies map to index-based truncation regardless of Rule (except no_selection and random).", T))
+	if req.Upload != "" {
+		notes = append(notes, "Multi-trait runs use the genotypes of the upload; the traits stay synthetic (uploaded phenotypes, GEBVs and named target genes are used by single-trait runs only).")
+	}
 	return SimResponse{Request: req, Decision: decision, Strategies: results, CandidateEdits: candidates, Notes: notes, DegenerateRun: degenerateParentPool(req)}, nil
+}
+
+// averagePerTrait averages the per-trait trajectories and the selection
+// index over replicates (v0.8.20). Counts are rounded means; Ne follows from
+// the averaged inbreeding.
+func averagePerTrait(reps []StrategyResult) ([][]MetricPoint, []float64) {
+	den := float64(len(reps))
+	out := make([][]MetricPoint, len(reps[0].PerTraitMetrics))
+	for t := range out {
+		out[t] = append([]MetricPoint(nil), reps[0].PerTraitMetrics[t]...)
+		for g := range out[t] {
+			var trait, gain, sigma, div, inb, drift, lost, fixed, fav, unfav, parents, alleles float64
+			for _, r := range reps {
+				p := r.PerTraitMetrics[t][g]
+				trait += p.TraitMean
+				gain += p.GeneticGain
+				sigma += p.GainSigma
+				div += p.Diversity
+				inb += p.Inbreeding
+				drift += p.AlleleDrift
+				lost += float64(p.RareUsefulLost)
+				fixed += float64(p.FixedLoci)
+				fav += float64(p.FavorableFixed)
+				unfav += float64(p.UnfavorableFixed)
+				parents += float64(p.EffectiveParents)
+				alleles += float64(p.AllelesRetained)
+			}
+			mean := func(v float64) float64 { return round4(v / den) }
+			count := func(v float64) int { return int(math.Round(v / den)) }
+			m := &out[t][g]
+			m.TraitMean, m.GeneticGain, m.GainSigma = mean(trait), mean(gain), mean(sigma)
+			m.Diversity, m.Inbreeding, m.AlleleDrift = mean(div), mean(inb), mean(drift)
+			m.RareUsefulLost, m.FixedLoci, m.FavorableFixed, m.UnfavorableFixed = count(lost), count(fixed), count(fav), count(unfav)
+			m.EffectiveParents, m.AllelesRetained = count(parents), count(alleles)
+		}
+		populateNeTrajectory(out[t])
+	}
+	index := make([]float64, len(reps[0].SelectionIndex))
+	for g := range index {
+		for _, r := range reps {
+			index[g] += r.SelectionIndex[g]
+		}
+		index[g] = round4(index[g] / den)
+	}
+	return out, index
 }

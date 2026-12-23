@@ -4,12 +4,11 @@ package main
 //
 // Honest scope: this is the narrow, ephemeral CSV path the issue calls
 // for. Uploads are held in memory, evicted after uploadTTL, and never
-// persisted. Only the genotype CSV is consumed by the simulator; the
-// phenotype / pedigree / edit tables are parsed and surfaced in the
-// import summary with explicit "loaded but not yet used by the engine"
-// notes (the simulator generates phenotypes from genotypes via its QTL
-// model — wiring uploaded phenotypes into the engine is a separate
-// follow-up).
+// persisted. The genotype CSV gives the founder population, the phenotype
+// CSV the marker effects (rrBLUP, v0.8.6), the predictions CSV the gen-0
+// signal of the imported_gebv strategy. The pedigree and edit tables are
+// parsed and surfaced in the import summary with explicit "loaded but not
+// yet used by the engine" notes.
 //
 // Non-goals (per the issue): BrAPI, large-file handling beyond
 // uploadMaxBytes, multi-user storage, imputation/QC.
@@ -582,7 +581,7 @@ func uploadHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out.Predictions = p
-		out.UsedByEngine = append(out.UsedByEngine, "predictions (as gen-0 GEBV-aware selection signal in the imported_gebv strategy)")
+		out.UsedByEngine = append(out.UsedByEngine, predictionsUse(out))
 	}
 
 	id := putUpload(out)
@@ -595,6 +594,18 @@ func uploadHandler(w http.ResponseWriter, r *http.Request) {
 		"note":      "Uploaded files are held in memory for up to 1 hour and never persisted. Reference upload_id in /api/simulate to use this genotype.",
 	}
 	_ = enc.Encode(resp)
+}
+
+// predictionsUse says what the engine does with the imported GEBVs.
+func predictionsUse(up *UploadedDataset) string {
+	base := "predictions (gen-0 selection signal of the imported_gebv strategy"
+	switch {
+	case up.Phenotype != nil && up.Phenotype.MatchedGenotype >= minPhenotypedForEffects:
+		return base + ")"
+	case up.Predictions.Rows >= minPhenotypedForEffects:
+		return base + fmt.Sprintf("; with no usable phenotypes, marker effects are back-solved from the GEBVs of %d genotyped lines and replace the synthetic QTL)", up.Predictions.Rows)
+	}
+	return base + fmt.Sprintf("; fewer than %d genotyped lines have a GEBV, so the simulated trait stays synthetic and unrelated to them)", minPhenotypedForEffects)
 }
 
 func firstOr(ids []string) string {

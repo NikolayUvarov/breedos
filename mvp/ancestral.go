@@ -41,7 +41,8 @@ const (
 // ancestral fraction. The choice of "last K" rather than "random K" is
 // deliberate: keeps the modern individuals' indices stable so any
 // debugging trace stays aligned.
-func seedAncestralLines(pop []organism, introPercent float64, markers int, rng *rand.Rand) {
+func seedAncestralLines(pop []organism, introPercent float64, effects []float64, rng *rand.Rand) {
+	markers := len(effects)
 	if introPercent <= 0 || len(pop) == 0 {
 		return
 	}
@@ -64,9 +65,16 @@ func seedAncestralLines(pop []organism, introPercent float64, markers int, rng *
 		o.ibd = pop[i].ibd
 		for m := 0; m < markers; m++ {
 			// One Bernoulli draw per strand with P(carry favourable
-			// allele) = AncestralAlleleBias.
+			// allele) = AncestralAlleleBias. v0.8.20: where the counted
+			// allele lowers the trait, the favourable one is the other;
+			// drawing allele 1 at the bias everywhere left the mean of
+			// ancestral lines no worse than that of modern founders.
+			p1 := AncestralAlleleBias
+			if effects[m] < 0 {
+				p1 = 1 - AncestralAlleleBias
+			}
 			for h := 0; h < ploidy; h++ {
-				if rng.Float64() < AncestralAlleleBias {
+				if rng.Float64() < p1 {
 					o.setAllele(m, h, 1)
 				}
 			}
