@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -56,7 +57,7 @@ func TestClassifyEditSet_InvalidDonorSource(t *testing.T) {
 }
 
 func TestClassifyEditSet_NGT1Happy(t *testing.T) {
-	got := ClassifyEditSet(nEdits(5), NGTContext{TargetTraitClass: "productivity", DonorSource: "none"})
+	got := ClassifyEditSet(nEdits(5), NGTContext{TargetTraitClass: "productivity", DonorSource: "none", MaxEditsPerCodingSequence: intPtr(1)})
 	if got.Category != "NGT-1" {
 		t.Fatalf("5 edits, productivity, none donor — should be NGT-1; got %q (disq=%v)", got.Category, got.Disqualifiers)
 	}
@@ -70,7 +71,7 @@ func TestClassifyEditSet_NGT1Happy(t *testing.T) {
 
 func TestClassifyEditSet_NGT1AtCountBoundary(t *testing.T) {
 	// Exactly 20 — allowed.
-	got := ClassifyEditSet(nEdits(20), NGTContext{TargetTraitClass: "quality", DonorSource: "same_species"})
+	got := ClassifyEditSet(nEdits(20), NGTContext{TargetTraitClass: "quality", DonorSource: "same_species", MaxEditsPerCodingSequence: intPtr(3)})
 	if got.Category != "NGT-1" {
 		t.Errorf("exactly 20 edits should be NGT-1, got %q (disq=%v)", got.Category, got.Disqualifiers)
 	}
@@ -83,13 +84,13 @@ func TestClassifyEditSet_NGT2CountOver(t *testing.T) {
 	}
 	found := false
 	for _, d := range got.Disqualifiers {
-		if strings.Contains(d, "20-modifications limit") {
+		if strings.Contains(d, "limit of 20 modifications per monoploid genome") {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Errorf("disqualifiers should mention 20-modifications limit, got %v", got.Disqualifiers)
+		t.Errorf("disqualifiers should mention the limit of 20 per monoploid genome, got %v", got.Disqualifiers)
 	}
 }
 
@@ -107,10 +108,10 @@ func TestClassifyEditSet_NGT2Insecticidal(t *testing.T) {
 	}
 }
 
-func TestClassifyEditSet_NGT2CrossSpecies(t *testing.T) {
+func TestClassifyEditSet_CrossSpeciesIsOutsideTheRegulation(t *testing.T) {
 	got := ClassifyEditSet(nEdits(3), NGTContext{TargetTraitClass: "productivity", DonorSource: "cross_species"})
-	if got.Category != "NGT-2" {
-		t.Errorf("cross_species donor should force NGT-2, got %q", got.Category)
+	if got.Category != "outside-NGT" {
+		t.Errorf("DNA from outside the gene pool is not covered by the NGT regulation; got %q", got.Category)
 	}
 	found := false
 	for _, d := range got.Disqualifiers {
@@ -124,11 +125,11 @@ func TestClassifyEditSet_NGT2CrossSpecies(t *testing.T) {
 	}
 }
 
-func TestClassifyEditSet_NGT2MultipleDisqualifiers(t *testing.T) {
+func TestClassifyEditSet_MultipleDisqualifiersAreAllListed(t *testing.T) {
 	// 25 edits + insecticidal + cross_species — should accumulate all 3 disqualifiers.
 	got := ClassifyEditSet(nEdits(25), NGTContext{TargetTraitClass: "insecticidal", DonorSource: "cross_species"})
-	if got.Category != "NGT-2" {
-		t.Errorf("multiple disqualifiers should give NGT-2, got %q", got.Category)
+	if got.Category != "outside-NGT" {
+		t.Errorf("cross_species should decide the category, got %q", got.Category)
 	}
 	if len(got.Disqualifiers) < 3 {
 		t.Errorf("expected ≥3 disqualifiers, got %d: %v", len(got.Disqualifiers), got.Disqualifiers)
@@ -154,35 +155,86 @@ func TestClassifyEditSet_ConfidenceNoteAlwaysPresent(t *testing.T) {
 	}
 }
 
-// v0.7.19 — Issue 32. New tests for Path (i) vs Path (ii) split.
-
-// boolPtr is a tiny helper because Go has no literal *bool.
+// Go has no literal *bool or *int.
 func boolPtr(b bool) *bool { return &b }
+func intPtr(i int) *int    { return &i }
 
-func TestClassifyEditSet_DisclaimerCites2026Date(t *testing.T) {
+func TestClassifyEditSet_DisclaimerCitesTheAdoptedRegulation(t *testing.T) {
 	got := ClassifyEditSet(nEdits(5), NGTContext{TargetTraitClass: "productivity", DonorSource: "none"})
-	if !strings.Contains(got.ConfidenceNote, "2026-04-21") {
-		t.Errorf("v0.7.19 disclaimer must cite 2026-04-21 adoption date; got %q", got.ConfidenceNote)
+	for _, want := range []string{"2026/1388", "17 June 2026", "17 July 2028"} {
+		if !strings.Contains(got.ConfidenceNote, want) {
+			t.Errorf("disclaimer must cite %q; got %q", want, got.ConfidenceNote)
+		}
 	}
 }
 
-func TestClassifyEditSet_BackwardCompatDefaultsToSnvOrSmall(t *testing.T) {
-	// VariantType omitted ⇒ defaults to snv_or_small Path (i) ⇒ classifier
-	// behaves identically to v0.7.18.
-	got := ClassifyEditSet(nEdits(5), NGTContext{TargetTraitClass: "productivity", DonorSource: "none"})
-	if got.Category != "NGT-1" {
-		t.Fatalf("backward-compat: omitted variant_type should yield NGT-1; got %q (disq=%v)", got.Category, got.Disqualifiers)
+func TestClassifyEditSet_VariantTypeDefaultsToSnvOrSmall(t *testing.T) {
+	ctx := NGTContext{TargetTraitClass: "productivity", DonorSource: "none"}
+	omitted := ClassifyEditSet(nEdits(3), ctx)
+	ctx.VariantType = "snv_or_small"
+	named := ClassifyEditSet(nEdits(3), ctx)
+	if omitted.Category != "NGT-1" || !reflect.DeepEqual(omitted, named) {
+		t.Fatalf("omitted variant_type must mean snv_or_small:\n%+v\n%+v", omitted, named)
 	}
-	// Ensure the Path (i) reason was appended.
-	found := false
-	for _, r := range got.Reasons {
-		if strings.Contains(r, "Path (i)") {
-			found = true
-			break
+	if !strings.Contains(strings.Join(omitted.Reasons, " "), "Annex I, point 1") {
+		t.Errorf("expected a reason citing Annex I, point 1; got %v", omitted.Reasons)
+	}
+}
+
+// Annex I, point 1: at most three modifications per protein-coding sequence.
+func TestClassifyEditSet_LimitPerCodingSequence(t *testing.T) {
+	cases := []struct {
+		name    string
+		n       int
+		variant string
+		max     *int
+		want    string
+	}{
+		{"three edits cannot exceed it", 3, "", nil, "NGT-1"},
+		{"four edits, not declared", 4, "", nil, "unclassifiable"},
+		{"four edits, one per sequence", 4, "", intPtr(1), "NGT-1"},
+		{"all in introns and regulatory sequences", 12, "deletion", intPtr(0), "NGT-1"},
+		{"exactly three", 8, "deletion", intPtr(3), "NGT-1"},
+		{"four in one sequence", 8, "deletion", intPtr(4), "NGT-2"},
+		{"negative number", 8, "", intPtr(-1), "unclassifiable"},
+		{"over 20 decides even when not declared", 21, "", nil, "NGT-2"},
+	}
+	for _, c := range cases {
+		got := ClassifyEditSet(nEdits(c.n), NGTContext{TargetTraitClass: "quality", DonorSource: "none", VariantType: c.variant, MaxEditsPerCodingSequence: c.max})
+		if got.Category != c.want {
+			t.Errorf("%s: want %s, got %s (%v)", c.name, c.want, got.Category, got.Disqualifiers)
 		}
 	}
-	if !found {
-		t.Errorf("expected a Path (i) reason in result; got %v", got.Reasons)
+	// Point 1 does not bind cisgenesis.
+	got := ClassifyEditSet(nEdits(8), NGTContext{TargetTraitClass: "quality", DonorSource: "same_species", VariantType: "gene_pool_insertion", EndogenousGeneInterrupted: boolPtr(false)})
+	if got.Category != "NGT-1" {
+		t.Errorf("the limit per coding sequence is for targeted mutagenesis only; got %s (%v)", got.Category, got.Disqualifiers)
+	}
+}
+
+// Annex I, point 2: one of two conditions is enough, for insertions,
+// inversions and translocations alike.
+func TestClassifyEditSet_CisgenesisConditions(t *testing.T) {
+	cases := []struct {
+		cut, inPool *bool
+		want        string
+	}{
+		{nil, nil, "unclassifiable"},
+		{boolPtr(false), nil, "NGT-1"},
+		{nil, boolPtr(true), "NGT-1"},
+		{boolPtr(true), boolPtr(true), "NGT-1"},
+		{boolPtr(false), boolPtr(false), "NGT-1"},
+		{boolPtr(true), boolPtr(false), "NGT-2"},
+		{boolPtr(true), nil, "unclassifiable"},
+		{nil, boolPtr(false), "unclassifiable"},
+	}
+	for _, v := range []string{"gene_pool_insertion", "inversion", "translocation"} {
+		for i, c := range cases {
+			got := ClassifyEditSet(nEdits(5), NGTContext{TargetTraitClass: "quality", DonorSource: "same_species", VariantType: v, EndogenousGeneInterrupted: c.cut, CombinationInGenePool: c.inPool})
+			if got.Category != c.want {
+				t.Errorf("%s, case %d: want %s, got %s (%v)", v, i, c.want, got.Category, got.Disqualifiers)
+			}
+		}
 	}
 }
 
@@ -197,101 +249,8 @@ func TestClassifyEditSet_InvalidVariantTypeIsUnclassifiable(t *testing.T) {
 	}
 }
 
-func TestClassifyEditSet_InversionPathIPasses(t *testing.T) {
-	// Path (i) inversion: any size, anywhere in genome. No size limit.
-	got := ClassifyEditSet(nEdits(5), NGTContext{
-		TargetTraitClass: "productivity",
-		DonorSource:      "none",
-		VariantType:      "inversion",
-	})
-	if got.Category != "NGT-1" {
-		t.Fatalf("inversion should be NGT-1; got %q (disq=%v)", got.Category, got.Disqualifiers)
-	}
-	found := false
-	for _, r := range got.Reasons {
-		if strings.Contains(r, "inversion of any size") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected inversion reason; got %v", got.Reasons)
-	}
-}
-
-func TestClassifyEditSet_DeletionPathIPasses(t *testing.T) {
-	got := ClassifyEditSet(nEdits(5), NGTContext{
-		TargetTraitClass: "productivity",
-		DonorSource:      "none",
-		VariantType:      "deletion",
-	})
-	if got.Category != "NGT-1" {
-		t.Fatalf("deletion should be NGT-1; got %q (disq=%v)", got.Category, got.Disqualifiers)
-	}
-}
-
-func TestClassifyEditSet_GenePoolUnconfirmedIsUnclassifiable(t *testing.T) {
-	// Path (ii): EndogenousGeneInterrupted = nil ⇒ unclassifiable.
-	got := ClassifyEditSet(nEdits(5), NGTContext{
-		TargetTraitClass:          "productivity",
-		DonorSource:               "same_species",
-		VariantType:               "gene_pool_insertion",
-		EndogenousGeneInterrupted: nil,
-	})
-	if got.Category != "unclassifiable" {
-		t.Fatalf("Path (ii) without endogenous_gene_interrupted should be unclassifiable; got %q", got.Category)
-	}
-	found := false
-	for _, d := range got.Disqualifiers {
-		if strings.Contains(d, "endogenous_gene_interrupted") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("disqualifier should mention endogenous_gene_interrupted; got %v", got.Disqualifiers)
-	}
-}
-
-func TestClassifyEditSet_GenePoolInterruptedIsNGT2(t *testing.T) {
-	// Path (ii): EndogenousGeneInterrupted = true ⇒ disqualified, NGT-2.
-	// This is the MAJOR v0.7.18 silent-false-positive case that this issue fixes.
-	got := ClassifyEditSet(nEdits(5), NGTContext{
-		TargetTraitClass:          "productivity",
-		DonorSource:               "same_species",
-		VariantType:               "gene_pool_insertion",
-		EndogenousGeneInterrupted: boolPtr(true),
-	})
-	if got.Category != "NGT-2" {
-		t.Fatalf("interrupted endogenous gene must give NGT-2; got %q (disq=%v)", got.Category, got.Disqualifiers)
-	}
-	found := false
-	for _, d := range got.Disqualifiers {
-		if strings.Contains(d, "endogenous gene") || strings.Contains(d, "endogenous genes") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("disqualifier should mention endogenous gene disruption; got %v", got.Disqualifiers)
-	}
-}
-
-func TestClassifyEditSet_GenePoolClearIsNGT1(t *testing.T) {
-	// Path (ii): EndogenousGeneInterrupted = false ⇒ NGT-1 eligible.
-	got := ClassifyEditSet(nEdits(5), NGTContext{
-		TargetTraitClass:          "productivity",
-		DonorSource:               "same_gene_pool",
-		VariantType:               "gene_pool_insertion",
-		EndogenousGeneInterrupted: boolPtr(false),
-	})
-	if got.Category != "NGT-1" {
-		t.Fatalf("gene_pool_insertion with no endogenous-gene interruption should be NGT-1; got %q (disq=%v)", got.Category, got.Disqualifiers)
-	}
-}
-
 func TestClassifyEditSet_GenePoolRequiresGenePoolDonor(t *testing.T) {
-	// Path (ii) with donor_source=none is contradictory — gene_pool_insertion
+	// donor_source=none is contradictory here — gene_pool_insertion
 	// implies gene-pool provenance. Should be NGT-2 (disqualified) not silently
 	// accepted.
 	got := ClassifyEditSet(nEdits(5), NGTContext{
@@ -305,13 +264,13 @@ func TestClassifyEditSet_GenePoolRequiresGenePoolDonor(t *testing.T) {
 	}
 	found := false
 	for _, d := range got.Disqualifiers {
-		if strings.Contains(d, "Path (ii) gene-pool insertion requires") {
+		if strings.Contains(d, "gene-pool insertion requires donor_source") {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Errorf("disqualifier should explain Path (ii) donor requirement; got %v", got.Disqualifiers)
+		t.Errorf("disqualifier should explain the donor requirement; got %v", got.Disqualifiers)
 	}
 }
 
@@ -324,10 +283,10 @@ func TestClassifyEditSet_GenePoolWithCrossSpeciesDonorFails(t *testing.T) {
 		VariantType:               "gene_pool_insertion",
 		EndogenousGeneInterrupted: boolPtr(false),
 	})
-	if got.Category != "NGT-2" {
-		t.Fatalf("gene_pool_insertion + cross_species should be NGT-2; got %q", got.Category)
+	if got.Category != "outside-NGT" {
+		t.Fatalf("gene_pool_insertion + cross_species should be outside-NGT; got %q", got.Category)
 	}
 	if len(got.Disqualifiers) < 2 {
-		t.Errorf("expected ≥2 disqualifiers (cross_species AND Path (ii) donor requirement), got %d: %v", len(got.Disqualifiers), got.Disqualifiers)
+		t.Errorf("expected ≥2 disqualifiers (cross_species AND the donor requirement), got %d: %v", len(got.Disqualifiers), got.Disqualifiers)
 	}
 }

@@ -583,7 +583,12 @@ func runMultiTraitSimulation(req SimRequest, progress progressFunc, snapshot sna
 	// the user, but the non-dominance outline reflects full N-D dominance.
 	annotateMultiTraitPareto(results, T)
 	annotateFeasibility(req, results, baseDiversity)
-	decision := buildDecisionSummary(req, results, baseDiversity, reportFacts{effectsSource: "synthetic_qtl", multiAllelic: gm.layout != nil})
+	ordered := make([][]StrategyResult, len(strategies))
+	for i, cfg := range strategies {
+		ordered[i] = reps[cfg.Code]
+	}
+	confidence := recommendationConfidence(req, strategies, ordered, results, baseDiversity)
+	decision := buildDecisionSummary(req, results, baseDiversity, reportFacts{effectsSource: "synthetic_qtl", multiAllelic: gm.layout != nil, confidence: confidence})
 	if req.CrisprEnabled && req.CrisprEdits > 0 && len(candidates) > 0 {
 		c := ClassifyEditSet(candidates, req.NGT)
 		decision.NGT = &c

@@ -64,6 +64,10 @@ type SensitivityScenario struct {
 	CombinedRisk     float64 `json:"combined_risk"`
 	BaselineMatch    bool    `json:"baseline_match"`
 	InfeasibleNote   string  `json:"infeasible_note,omitempty"`
+	// v0.8.21, Issue 50. Share of resamples in which this strategy leads its
+	// scenario, and whether that settles the lead (confidence.go).
+	LeadShare    float64 `json:"lead_share"`
+	LeadResolved bool    `json:"lead_resolved"`
 }
 
 type SensitivitySummary struct {
@@ -276,7 +280,12 @@ func sensitivityStartHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
+	defaultReplicates := req.Base.Replicates == 0
 	normalizeRequest(&req.Base)
+	// The cap covers all scenarios together, so the default shrinks to fit.
+	for defaultReplicates && req.Base.Replicates > 3 && validateSensitivityRequest(req) != nil {
+		req.Base.Replicates--
+	}
 	if err := validateSensitivityRequest(req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -453,6 +462,13 @@ func summarizeScenario(axisValue float64, resp SimResponse) SensitivityScenario 
 		BestFeasibleName: name,
 		InfeasibleNote:   resp.Decision.FeasibilityNote,
 	}
+	if c := resp.Decision.Confidence; c != nil {
+		out.LeadShare, out.LeadResolved = c.FirstShare, c.Verdict == verdictClear
+		if resp.Decision.BestFeasibleCode != "" {
+			out.LeadShare = c.FeasibleShare
+			out.LeadResolved = c.Replicates >= confidenceMinReplicates && c.FeasibleShare >= confidenceClearShare
+		}
+	}
 	if code == "" {
 		return out
 	}
@@ -488,12 +504,15 @@ func assembleSensitivityResult(req SensitivityRequest, scenarios []SensitivitySc
 		baselineCode = scenarios[baselineIdx].BestFeasibleCode
 		baselineName = scenarios[baselineIdx].BestFeasibleName
 	}
-	switches := 0
+	switches, unresolved := 0, 0
 	infeasibleCount := 0
 	for i := range scenarios {
 		scenarios[i].BaselineMatch = scenarios[i].BestFeasibleCode == baselineCode && baselineCode != ""
 		if !scenarios[i].BaselineMatch && scenarios[i].BestFeasibleCode != "" && baselineCode != "" {
 			switches++
+			if !scenarios[i].LeadResolved || !scenarios[baselineIdx].LeadResolved {
+				unresolved++
+			}
 		}
 		if scenarios[i].BestFeasibleCode == "" {
 			infeasibleCount++
@@ -533,6 +552,11 @@ func assembleSensitivityResult(req SensitivityRequest, scenarios []SensitivitySc
 		} else {
 			summary.Notes = append(summary.Notes, fmt.Sprintf("Best-feasible strategy changes in %d of %d scenarios. The single-run recommendation %q may not hold if %s differs from the baseline.", switches, len(scenarios), baselineCode, req.Axis))
 		}
+	}
+	// v0.8.21, Issue 50. A switch between strategies whose order is not
+	// settled in one of the two runs may be chance, not the axis.
+	if unresolved > 0 {
+		summary.Notes = append(summary.Notes, fmt.Sprintf("%d of the %d changes may be chance: with %d replicates the lead is not settled in the scenario or in the baseline. Fewer axis values leave room for more replicates.", unresolved, switches, req.Base.Replicates))
 	}
 	result := &SensitivityResult{
 		Base:          req.Base,

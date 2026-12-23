@@ -306,6 +306,9 @@ input.over-budget { border-color: var(--danger); background: rgba(255, 154, 154,
 .sens-label select, .sens-label input { min-width: 200px; }
 .sens-values-label { flex: 1 1 280px; }
 .sens-values-label input { width: 100%; }
+.sens-label[hidden] { display: none; }
+#sensClimateValues:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) 6em; gap: 6px 10px; align-items: center; }
+#sensClimateValues select, #sensClimateValues input { min-width: 0; width: 100%; }
 .sens-verdict { padding: 14px 18px; border-radius: 14px; margin-top: 14px; font-size: 15px; line-height: 1.5; border: 1px solid var(--line); background: rgba(255,255,255,0.03); }
 .sens-verdict.stable { border-color: var(--ok); background: rgba(143,255,209,0.08); }
 .sens-verdict.fragile { border-color: var(--warn); background: rgba(255,180,90,0.08); }
@@ -556,6 +559,11 @@ tr.row-infeasible td:first-child strong { text-decoration: line-through; text-de
   font-size: 13px;
   color: #e7d4b8;
 }
+.confidence-note { margin: 10px 0; padding: 10px 12px; border-left: 3px solid #5ea7ff; background: rgba(94,167,255,0.07); border-radius: 4px; font-size: 13px; line-height: 1.5; }
+.confidence-note strong { margin-right: 6px; }
+.confidence-note span { opacity: 0.75; }
+.confidence-clear { border-left-color: #6ee7a8; background: rgba(110,231,168,0.07); }
+.confidence-close, .confidence-unresolved { border-left-color: #ffb45a; background: rgba(255,180,90,0.08); }
 .decision-degenerate-banner { border-left-color: #ff6b6b; background: rgba(255,107,107,0.12); color: #ffd0d0; font-weight: 600; }
 .decision-what-could-be-wrong { border-color: rgba(255,180,90,0.45); background: rgba(255,180,90,0.08); }
 .decision-what-could-be-wrong summary { color: #ffb45a; }

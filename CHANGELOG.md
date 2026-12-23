@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.21] - 2026-12-23
+
+The report now says how sure it is. For the same seed and the same number of
+replicates the results are those of 0.8.20 up to the last rounded digit
+(checked on 27 runs of nine kinds: gains, diversity and scores within 0.0002,
+the same recommended strategy). Ne is derived from a small rounded ΔF, so its
+printed value can move by a few units.
+
+### Added: confidence in the recommendation
+
+- **Clear lead / close call / not resolved.** The replicates of every
+  strategy are resampled 500 times and the ranking is rebuilt with the same
+  scoring code. The report gives the share of resamples in which the
+  recommended strategy still comes first, the strategy that most often
+  replaces it, and how many replicates would probably separate the two.
+  Fewer than 5 replicates are never called clear. New field
+  `decision.confidence`; existing fields are unchanged.
+- **Measured** on N = 100, 500 markers, 15 generations, h² = 0.4, selection
+  20 %, seeds 1-20, advanced set: with 3 replicates 6 of 20 runs recommended
+  a strategy that 20 replicates never recommend, and all 20 are now reported
+  as not resolved. With 20 replicates 17 runs are clear and 3 name the close
+  rival. The calculation adds less than 1 % to a run.
+- **95 % Wilson intervals** for the three risk probabilities
+  (`probability_*_ci`): 0 events in 3 replicates is compatible with a risk of
+  up to 56 %.
+- **The score depends on what is compared.** It is scaled between the best
+  and the worst strategy of the run. The report now names the strategies
+  whose removal would put another one first (`confidence.depends_on`).
+- The sensitivity sweep shows how often each scenario's strategy leads and
+  says when a change between scenarios may be chance.
+
+### Changed
+
+- **Default replicates 3 -> 10**, in the form, in the presets (except
+  "Large fast" and the sorghum preset, whose published walk-through uses 5)
+  and in the API when the field is omitted. A request too large for 10 gets as
+  many as fit the work limit, never fewer than 3.
+- `deploy_breedos.sh` accepts an SSH port (`BREEDOS_DEPLOY_PORT`).
+- The sweep takes as many of the form's replicates as fit its limit and says
+  so, instead of refusing to run.
+- The "OCS-like" heuristic compared every candidate with all selected
+  parents again at every step. It now keeps a running sum: the same parents,
+  and the advanced set with default settings takes 1.5 s instead of 19.6 s on
+  a 24-core machine (17 s of processor time instead of 69 s).
+
+### Fixed
+
+- **EU NGT classification follows the adopted regulation**, (EU) 2026/1388 of
+  17 June 2026. It was written from an earlier text and could call a plan
+  NGT-1 that is not:
+  - at most three modifications per protein-coding sequence were not checked.
+    With more than three edits the form now asks for the number
+    (`max_edits_per_coding_sequence`); without it the plan is unclassifiable;
+  - inversions passed without conditions. Like gene-pool insertions, they
+    need one of two: no endogenous gene interrupted, or a combination that
+    already occurs in the gene pool (`combination_in_gene_pool`, new).
+    Translocations are added;
+  - an insertion that interrupts a gene was always NGT-2, although the second
+    condition can still hold;
+  - DNA from outside the gene pool was called NGT-2. Such plants are not
+    covered by the regulation: new category value `outside-NGT`;
+  - the disclaimer and the texts on consequences cite the adopted regulation.
+- **Some form changes did not start a new run.** The page compared a fixed list
+  of fields and answered "No parameter changes since the current run" when only
+  the selection-index weights, the marker distance, the backcross settings or
+  the NGT section had changed. It now compares the whole request.
+- `gain_std`, `diversity_std` and `inbreeding_std` divided by n instead of
+  n - 1, so the spread shown at 3 replicates was 18 % too small.
+- "Recommendation is consistent in this run" was printed without any check.
+- Replicates were averaged in the order the workers finished, so two runs of
+  one seed could differ in the last digit.
+- The climate rows of the sensitivity sweep were shown for every axis and
+  made `/demo` 61 px wider than a phone screen.
+
 ## [0.8.20] - 2026-12-23
 
 A correctness release. **Results change for the same seed** in the cases

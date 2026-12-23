@@ -37,6 +37,9 @@ const labels = {
 };
 
 let currentData = null;
+// The whole form request that belongs to currentData, as JSON. Compared as a
+// whole: a list of fields silently ignores every field somebody forgets.
+let currentFormKey = '';
 let previousData = null;
 // v0.7.6 live histogram: latest AFS snapshot received from /api/simulate/status.
 // v0.7.8 — also cache the last-drawn generation key to skip redundant redraws.
@@ -153,24 +156,29 @@ function ngtContextFromForm() {
     licensing_status:   (byId('ngt_licensing_status')   && byId('ngt_licensing_status').value)   || '',
     notes:              (byId('ngt_notes')              && byId('ngt_notes').value)              || ''
   };
-  const egiEl = byId('ngt_endogenous_gene_interrupted');
-  if (egiEl) {
-    const v = egiEl.value;
-    if (v === 'true')  out.endogenous_gene_interrupted = true;
-    if (v === 'false') out.endogenous_gene_interrupted = false;
-    // empty string ⇒ omit field so backend sees nil pointer.
+  // An empty value is omitted, so the backend sees "not declared".
+  const cis = NGT_CISGENESIS.includes(out.variant_type);
+  const yesNo = id => ({ 'true': true, 'false': false })[byId(id) && byId(id).value];
+  if (cis) {
+    out.endogenous_gene_interrupted = yesNo('ngt_endogenous_gene_interrupted');
+    out.combination_in_gene_pool = yesNo('ngt_combination_in_gene_pool');
+  } else {
+    const m = byId('ngt_max_edits_per_coding_sequence');
+    if (m && m.value !== '') out.max_edits_per_coding_sequence = Number(m.value);
   }
   return out;
 }
 
-// v0.7.19 — show the endogenous-gene-interrupted question only when the
-// operator picks variant_type = gene_pool_insertion. The classifier requires
-// it for Path (ii); hiding it for Path (i) keeps the form lean.
-function updateNGTEndogenousFieldVisibility() {
+// Annex I, point 2 (cisgenesis) asks two questions, point 1 (targeted
+// mutagenesis) another one. Show only those that decide the chosen variant.
+const NGT_CISGENESIS = ['gene_pool_insertion', 'inversion', 'translocation'];
+function updateNGTFieldVisibility() {
   const vt = byId('ngt_variant_type');
-  const wrap = byId('ngt_endogenous_gene_field');
-  if (!vt || !wrap) return;
-  wrap.hidden = vt.value !== 'gene_pool_insertion';
+  if (!vt) return;
+  const cis = NGT_CISGENESIS.includes(vt.value);
+  byId('ngt_endogenous_gene_field').hidden = !cis;
+  byId('ngt_gene_pool_combination_field').hidden = !cis;
+  byId('ngt_coding_sequence_field').hidden = cis;
 }
 
 // v0.7.22 — Issue 24. Build / refresh the selection-index sliders from
@@ -334,7 +342,7 @@ const presets = {
     crispr_edits: 3,
     crispr_intro_percent: 8,
     strategy_set: 'core',
-    replicates: 3,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.30
@@ -397,7 +405,7 @@ const presets = {
     crispr_edits: 0,
     crispr_intro_percent: 0,
     strategy_set: 'core',
-    replicates: 5,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.30
@@ -457,7 +465,7 @@ const presets = {
     crispr_edits: 0,
     crispr_intro_percent: 0,
     strategy_set: 'core',
-    replicates: 5,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.30
@@ -486,7 +494,7 @@ const presets = {
     crispr_edits: 0,
     crispr_intro_percent: 0,
     strategy_set: 'advanced',
-    replicates: 5,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.30
@@ -514,7 +522,7 @@ const presets = {
     crispr_edits: 0,
     crispr_intro_percent: 0,
     strategy_set: 'advanced',
-    replicates: 5,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.30
@@ -542,7 +550,7 @@ const presets = {
     crispr_edits: 6,
     crispr_intro_percent: 12,
     strategy_set: 'advanced',
-    replicates: 3,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.30
@@ -576,7 +584,7 @@ const presets = {
     crispr_edits: 0,
     crispr_intro_percent: 0,
     strategy_set: 'core',
-    replicates: 5,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.20,
     diversity_loss_limit: 0.35
@@ -609,7 +617,7 @@ const presets = {
     crispr_edits: 0,
     crispr_intro_percent: 0,
     strategy_set: 'core',
-    replicates: 3,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.35,
@@ -649,7 +657,7 @@ const presets = {
     crispr_edits: 0,
     crispr_intro_percent: 0,
     strategy_set: 'core',
-    replicates: 3,
+    replicates: 10,
     worker_count: 0,
     inbreeding_limit: 0.25,
     diversity_loss_limit: 0.35,
@@ -674,7 +682,7 @@ function setStatus(text, cls) {
 async function runSimulation() {
   const btn = byId('runBtn');
   const request = requestFromForm();
-  if (currentData && requestSignature(request) === requestSignature(currentData.request || {})) {
+  if (currentData && JSON.stringify(request) === currentFormKey) {
     setStatus('No parameter changes since the current run. Recalculation skipped.', 'ok');
     return;
   }
@@ -766,6 +774,7 @@ async function runSimulation() {
     setFormValues(data.request || request);
     if (currentData) previousData = currentData;
     currentData = data;
+    currentFormKey = JSON.stringify(requestFromForm());
     renderAll(currentData, previousData);
     // v0.7.31 — Issue 10. Hide the empty-state placeholder and enable
     // the jump-to-report button once results exist.
@@ -911,14 +920,21 @@ function renderDecisionPanel(data) {
   const constraintsChips = constraintsApplied.length
     ? `<div class="constraints-applied"><strong>Constraints applied:</strong> ${constraintsApplied.map(c => `<span class="pill">${escapeHtml(c)}</span>`).join(' ')}</div>`
     : '';
+  const conf = d.confidence || null;
+  const verdicts = { clear: 'Clear lead', close: 'Close call', unresolved: 'Not resolved' };
+  const confidence = conf
+    ? `<div class="confidence-note confidence-${escapeHtml(conf.verdict)}"><strong>${escapeHtml(verdicts[conf.verdict] || conf.verdict)}:</strong> ${escapeHtml(conf.statement.replace(/^(Clear lead|Close call|Not resolved): /, ''))} <span>${escapeHtml(conf.scope)}</span></div>`
+    : '';
+  const firstShare = conf && conf.resamples ? ` · first in ${(100 * conf.first_share).toFixed(0)}% of resamples` : '';
   el.innerHTML = `
     ${honesty}
     <div class="decision-grid${constraintsApplied.length ? ' decision-grid-4' : ''}">
-      <div class="decision-card"><span>Recommended</span><strong>${escapeHtml(best ? (labels[best.code] || best.name) : '-')}</strong><small>risk-adjusted score ${best ? fmt(best.final.risk_adjusted_score) : '-'}</small></div>
+      <div class="decision-card"><span>Recommended</span><strong>${escapeHtml(best ? (labels[best.code] || best.name) : '-')}</strong><small>risk-adjusted score ${best ? fmt(best.final.risk_adjusted_score) : '-'}${firstShare}</small></div>
       <div class="decision-card"><span>Max gain</span><strong>${escapeHtml(bestGain ? (labels[bestGain.code] || bestGain.name) : '-')}</strong><small>${bestGain ? fmt(bestGain.final.genetic_gain_sigma) + ' σA' : '-'} final gain</small></div>
       <div class="decision-card"><span>Lowest risk</span><strong>${escapeHtml(lowest ? (labels[lowest.code] || lowest.name) : '-')}</strong><small>${lowest ? fmt(combinedRisk(lowest.final)) : '-'} combined risk</small></div>
       ${feasibilityCard}
     </div>
+    ${confidence}
     ${feasibilityNote}
     ${constraintsChips}
     <ul class="decision-list">${lines}</ul>
@@ -1078,11 +1094,15 @@ function editClassBadgeHtml(c) {
 
 // v0.7.18 — Issue 14. Renders a colour-coded NGT badge from an
 // NGTClassification or returns an em-dash placeholder when absent.
+function ngtClass(ngt) {
+  return ngt.category === 'NGT-1' ? 'ngt-1'
+    : ngt.category === 'NGT-2' || ngt.category === 'outside-NGT' ? 'ngt-2'
+    : 'ngt-unclassifiable';
+}
+
 function ngtBadgeHtml(ngt) {
   if (!ngt || !ngt.category) return '<span class="ngt-badge ngt-unclassifiable" title="No edits planned or NGT context not set.">—</span>';
-  const cls = ngt.category === 'NGT-1' ? 'ngt-1'
-            : ngt.category === 'NGT-2' ? 'ngt-2'
-            : 'ngt-unclassifiable';
+  const cls = ngtClass(ngt);
   const tooltipBits = [];
   (ngt.reasons || []).forEach(r => tooltipBits.push('• ' + r));
   (ngt.disqualifiers || []).forEach(d => tooltipBits.push('✗ ' + d));
@@ -1100,21 +1120,23 @@ function renderNGTRegulatoryCard(ngt, request) {
     el.hidden = true;
     return;
   }
-  const cls = ngt.category === 'NGT-1' ? 'ngt-1'
-            : ngt.category === 'NGT-2' ? 'ngt-2'
-            : 'ngt-unclassifiable';
+  const cls = ngtClass(ngt);
   el.className = 'ngt-regulatory-card ' + cls;
   const headline = ngt.category === 'NGT-1'
-    ? 'NGT-1 — equivalent to conventionally bred; exempt from GMO legislation under the new EU framework.'
+    ? 'NGT-1 — equivalent to conventional plants: exempt from EU GMO legislation after a verification procedure.'
     : ngt.category === 'NGT-2'
-      ? 'NGT-2 — full GMO authorisation, traceability, and labelling required.'
-      : 'Unclassifiable — set target trait class and donor source above to classify.';
+      ? 'NGT-2 — EU GMO legislation applies, with adaptations such as a tailored risk assessment.'
+      : ngt.category === 'outside-NGT'
+        ? 'Outside the NGT regulation — ordinary EU GMO legislation applies.'
+        : 'Unclassifiable — an input that decides the category is missing.';
   const reasonsList = (ngt.reasons || []).map(r => '<li>' + escapeHtml(r) + '</li>').join('');
   const disqList = (ngt.disqualifiers || []).map(d => '<li>' + escapeHtml(d) + '</li>').join('');
   const downstream = ngt.category === 'NGT-1'
-    ? 'Downstream: registration in the new EU variety framework, comparable to conventionally bred varieties. Labelling required on seed and other reproductive material; not on the variety itself. Offspring requires no further checks. Patent rights must be declared at registration.'
+    ? 'Downstream: a verification request, with information on patents and licensing. The status covers progeny obtained by conventional breeding. A public database and the variety catalogues carry the identification number (Articles 9 and 10). Use in organic production stays prohibited.'
     : ngt.category === 'NGT-2'
-      ? 'Downstream: full GMO authorisation procedure, traceability through the supply chain, labelling on the variety and downstream products, ongoing post-market monitoring.'
+      ? 'Downstream: GMO authorisation with a tailored risk assessment; some requirements, such as post-market environmental monitoring, may be waived.'
+      : ngt.category === 'outside-NGT'
+      ? 'Downstream: the ordinary GMO authorisation, traceability and labelling rules.'
       : 'Downstream: unknown until classification is settled.';
   // Patent warning (Issue 16): only when classified NGT-1 and the user did
   // not fill the patent_id field.
@@ -1122,7 +1144,7 @@ function renderNGTRegulatoryCard(ngt, request) {
     && request && request.ngt
     && (!request.ngt.patent_id || !request.ngt.patent_id.trim());
   const warning = patentMissing
-    ? '<div class="ngt-patent-warning">⚠ NGT-1 registration will require explicit patent declaration. None recorded for this run. See "Patent / licensing declaration" in the form.</div>'
+    ? '<div class="ngt-patent-warning">⚠ An NGT-1 verification request comes with information on patents. None recorded for this run. See "Patent / licensing declaration" in the form.</div>'
     : '';
   el.innerHTML = `
     <h3>${escapeHtml(headline)}</h3>
@@ -1165,7 +1187,7 @@ function renderStrategyTable(strategies, prev) {
         <td>${fmt(s.final.diversity)}<br><span>±${fmt(s.final.diversity_std)}${s.final.alleles_at_start ? ` · alleles ${s.final.alleles_retained}/${s.final.alleles_at_start}` : ''}</span></td>
         <td>${fmt(s.final.inbreeding)}<br><span>±${fmt(s.final.inbreeding_std)} · ΔF ${(100 * (Number(s.final.mean_delta_f) || 0)).toFixed(2)}% · Ne ${formatInt(Math.round(Number(s.final.ne) || 0))}</span></td>
         <td>${fmt(combinedRisk(s.final))}</td>
-        <td>${fmt(s.final.probability_inbreeding_breach)} / ${fmt(s.final.probability_diversity_collapse)} / ${fmt(s.final.probability_rare_useful_loss)}</td>
+        <td>${fmt(s.final.probability_inbreeding_breach)} / ${fmt(s.final.probability_diversity_collapse)} / ${fmt(s.final.probability_rare_useful_loss)}<br><span>95%: ${[s.final.probability_inbreeding_breach_ci, s.final.probability_diversity_collapse_ci, s.final.probability_rare_useful_loss_ci].map(ci => Array.isArray(ci) ? `${ci[0].toFixed(2)}–${ci[1].toFixed(2)}` : '—').join(' / ')}</span></td>
         <td>${formatInt(s.final.fixed_loci)}</td>
         <td>${formatInt(s.final.effective_parents)}</td>
         <td>${s.metrics && s.metrics[0] && s.metrics[0].target_freq ? `${(100 * (Number(s.final.pyramid_complete) || 0)).toFixed(0)}%${s.final.pyramid_by_marker ? ` <span>(by marker ${(100 * s.final.pyramid_by_marker).toFixed(0)}%)</span>` : ''}<br><span>${pyramidLossText(s)}${s.final.pyramid_gen90 ? ` · 90% by gen ${s.final.pyramid_gen90}` : ''}${s.final.recurrent_genome ? ` · RP genome ${(100 * s.final.recurrent_genome).toFixed(0)}%` : ''}</span>` : '—'}</td>
@@ -1689,45 +1711,6 @@ function downloadBlob(text, filename, type) {
   URL.revokeObjectURL(url);
 }
 
-
-function requestSignature(req) {
-  if (!req) return '';
-  return JSON.stringify({
-    dataset: String(req.dataset || 'synthetic'),
-    seed: Number(req.seed) || 0,
-    population_size: Number(req.population_size) || 0,
-    markers: Number(req.markers) || 0,
-    qtl_count: Number(req.qtl_count) || 0,
-    generations: Number(req.generations) || 0,
-    cycle_years: Number(req.cycle_years) || 0,
-    genomic_cycle_years: Number(req.genomic_cycle_years) || 0,
-    mating_system: String(req.mating_system || 'random'),
-    ploidy: Number(req.ploidy) || 0,
-    pyramid_genes: Number(req.pyramid_genes) || 0,
-    target_loci: (req.target_loci || []).join(','),
-    ssd_generations: String(req.mating_system) === 'ssd' ? (Number(req.ssd_generations) || 0) : 0,
-    selection_percent: Number(req.selection_percent) || 0,
-    heritability: Number(req.heritability) || 0,
-    mutation_rate: Number(req.mutation_rate) || 0,
-    crispr_enabled: Boolean(req.crispr_enabled),
-    crispr_edits: Number(req.crispr_edits) || 0,
-    crispr_intro_percent: Number(req.crispr_intro_percent) || 0,
-    strategy_set: String(req.strategy_set || 'core'),
-    tracked_strategy: String(req.tracked_strategy || ''),
-    replicates: Number(req.replicates) || 0,
-    worker_count: Number(req.worker_count) || 0,
-    inbreeding_limit: Number(req.inbreeding_limit) || 0,
-    diversity_loss_limit: Number(req.diversity_loss_limit) || 0,
-    target_delta_f: Number(req.target_delta_f) || 0,
-    max_inbreeding: Number(req.max_inbreeding) || 0,
-    max_diversity_loss: Number(req.max_diversity_loss) || 0,
-    max_rare_useful_loss: Number(req.max_rare_useful_loss) || 0,
-    min_genetic_gain: Number(req.min_genetic_gain) || 0,
-    min_effective_parents: Number(req.min_effective_parents) || 0,
-    max_combined_risk: Number(req.max_combined_risk) || 0
-  });
-}
-
 function changedParams(prevReq, curReq) {
   const fields = [
     ['dataset', 'dataset'],
@@ -1742,6 +1725,9 @@ function changedParams(prevReq, curReq) {
     ['ploidy', 'ploidy'],
     ['pyramid_genes', 'pyramid genes'],
     ['target_loci', 'target genes'],
+    ['marker_distance_cm', 'marker distance, cM'],
+    ['backcross_generations', 'backcross generations'],
+    ['recurrent_parent', 'recurrent parent'],
     ['ssd_generations', 'SSD generations'],
     ['selection_percent', 'selection %'],
     ['heritability', 'heritability'],
@@ -1768,6 +1754,9 @@ function changedParams(prevReq, curReq) {
     const a = prevReq ? prevReq[key] : undefined;
     const b = curReq ? curReq[key] : undefined;
     if (String(a) !== String(b)) out.push(`${label}: ${formatParamValue(a)} → ${formatParamValue(b)}`);
+  }
+  for (const [key, label] of [['upload', 'data file'], ['traits', 'traits or their weights'], ['ngt', 'EU NGT context']]) {
+    if (JSON.stringify((prevReq || {})[key]) !== JSON.stringify((curReq || {})[key])) out.push(label);
   }
   return out;
 }
@@ -1869,10 +1858,7 @@ function formatParamValue(v) {
 
 function markDirty(reason) {
   updateBudgetMeter();
-  const req = requestFromForm();
-  const currentSig = currentData ? requestSignature(currentData.request || {}) : '';
-  const nextSig = requestSignature(req);
-  if (currentData && nextSig === currentSig) {
+  if (currentData && JSON.stringify(requestFromForm()) === currentFormKey) {
     setStatus('Parameters match the current run.', 'ok');
     return;
   }
@@ -2059,9 +2045,15 @@ function updateSensBudgetMeter() {
     values = parseSensValues(byId('sensValues') ? byId('sensValues').value : '');
   }
   const req = requestFromForm();
+  const asked = Math.max(1, Number(req.replicates) || 1);
   // v0.8.7 — Issue 38. Climate scenarios add target-environment selection
   // to the advanced set; count it so the pre-flight matches the server.
   if (axis === 'climate_scenario' && String(req.strategy_set) === 'advanced') req.__extra_strategies = 1;
+  // v0.8.21: the cap covers all scenarios together; a sweep takes as many of
+  // the form's replicates as fit.
+  req.replicates = 1;
+  const replicates = Math.max(1, Math.min(asked, Math.floor(BUDGET_CAP / Math.max(1, sensitivityCostCells(req, values)))));
+  req.replicates = replicates;
   const sweep = sensitivityCostCells(req, values);
   const over = sweep > BUDGET_CAP;
   const warn = !over && sweep > BUDGET_CAP * BUDGET_WARN_FRAC;
@@ -2082,13 +2074,14 @@ function updateSensBudgetMeter() {
   } else {
     hint = `Sum stays within the ${formatCells(BUDGET_CAP)} cap.`;
   }
+  if (replicates < asked) hint += ` Uses ${replicates} replicates per scenario instead of ${asked} to fit; fewer values allow more.`;
   el.innerHTML = `Sweep budget: <strong>${formatCells(sweep)} cells</strong> <small>${formula}</small><small>${hint}</small>`;
   const btn = byId('sensRunBtn');
   if (btn) {
     if (over || values.length === 0 || values.length > 5 || sensRunInFlight) btn.setAttribute('disabled', 'disabled');
     else btn.removeAttribute('disabled');
   }
-  return { over, values, climateValues };
+  return { over, values, climateValues, replicates };
 }
 
 function setSensStatus(text, cls) {
@@ -2122,6 +2115,7 @@ async function runSensitivitySweep() {
     // v0.7.31 — Issue 29. Send climate_values + axis=climate_scenario
     // when picked; otherwise the legacy numeric path.
     const body = {base: requestFromForm(), axis: axis};
+    if (meter.replicates) body.base.replicates = meter.replicates;
     if (axis === 'climate_scenario') {
       body.climate_values = meter.climateValues || [];
     } else {
@@ -2195,7 +2189,7 @@ function renderSensResult(axis, result) {
     const axisCell = s.axis_label ? escapeHtml(s.axis_label) : fmt(Number(s.axis_value));
     return '<tr>'
       + `<td>${axisCell}</td>`
-      + `<td>${escapeHtml(s.best_feasible_name || s.best_feasible_code || '—')}</td>`
+      + `<td>${escapeHtml(s.best_feasible_name || s.best_feasible_code || '—')}${s.best_feasible_code && Number.isFinite(s.lead_share) ? `<br><small title="Share of resamples in which this strategy leads">leads in ${(100 * s.lead_share).toFixed(0)}%${s.lead_resolved ? '' : ', not settled'}</small>` : ''}</td>`
       + `<td>${signedDelta(s.genetic_gain)}</td>`
       + `<td>${Number(s.diversity).toFixed(3)}</td>`
       + `<td>${Number(s.inbreeding).toFixed(3)}</td>`
@@ -2248,8 +2242,8 @@ window.addEventListener('DOMContentLoaded', () => {
   // based on variant_type so the Path (ii) question only appears when relevant.
   const vt = byId('ngt_variant_type');
   if (vt) {
-    vt.addEventListener('change', updateNGTEndogenousFieldVisibility);
-    updateNGTEndogenousFieldVisibility();
+    vt.addEventListener('change', updateNGTFieldVisibility);
+    updateNGTFieldVisibility();
   }
   // v0.7.22 — Issue 23. Pareto axis pickers re-render on change. Re-uses
   // the last cached run state so the chart updates without a full re-run.

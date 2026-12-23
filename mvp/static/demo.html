@@ -23,7 +23,7 @@
       <span>Not a wet-lab protocol, not a guide-RNA designer, not a deployable recommendation without your own genotype/phenotype data and domain review. See <em>Model limitations</em> and <em>What could make this recommendation wrong?</em> in the decision report below.</span>
     </div>
     <div class="card" style="margin-bottom:18px">
-      <div class="kicker">MVP v0.8.20 — SSR markers · tetraploids · gene pyramiding (MAS, linked markers, MABC) · founder sets · linked genome · IBD inbreeding · calendar time · OCS · your phenotypes · climate G×E · SSD/DH lines · constraints · strategy comparison · Pareto · decision report · edit-vs-cross-vs-wait</div>
+      <div class="kicker">MVP v0.8.21 — SSR markers · tetraploids · gene pyramiding (MAS, linked markers, MABC) · founder sets · linked genome · IBD inbreeding · calendar time · OCS · your phenotypes · climate G×E · SSD/DH lines · constraints · strategy comparison · Pareto · decision report · edit-vs-cross-vs-wait</div>
       <h1 style="font-size:clamp(36px,5vw,62px); margin-bottom:12px">Selection Strategy Simulator</h1>
       <p class="lede">
         Compare selection strategies as an early decision engine: Monte Carlo replicates, neutral/random baselines, genomic selection mockups, OCS-like constraints, cross planning, Pareto trade-offs, risk probabilities, and minimal CRISPR-aware edit introgression.
@@ -316,10 +316,10 @@
 
           <div class="field">
             <label>
-              <span>Replicates <span class="tip" tabindex="0" data-tip="Monte Carlo repetitions per strategy. More replicates turn one pretty curve into estimated probabilities: risk of inbreeding breach, diversity collapse, and rare useful allele loss.">?</span></span>
+              <span>Replicates <span class="tip" tabindex="0" data-tip="Monte Carlo repetitions per strategy. They give the risk probabilities with their 95% intervals and show whether the recommended strategy really leads or came first by chance. Below 5 the lead is reported as not resolved.">?</span></span>
               <span>1–100</span>
             </label>
-            <input id="replicates" type="number" min="1" max="100" value="3">
+            <input id="replicates" type="number" min="1" max="100" value="10">
           </div>
 
           <div class="field">
@@ -379,7 +379,7 @@
             <summary><strong>EU NGT regulatory context</strong> <small>(optional — fills the regulatory section of the decision report)</small></summary>
             <div class="field">
               <label>
-                <span>Target trait class <span class="tip" tabindex="0" data-tip="Category of the trait the edit is meant to confer. The EU NGT regulation auto-excludes herbicide_tolerance and insecticidal from NGT-1 (Category 1, deregulated). Productivity / quality / disease_resistance are eligible for NGT-1 if the other rules hold.">?</span></span>
+                <span>Target trait class <span class="tip" tabindex="0" data-tip="Category of the trait the edit is meant to confer. Annex II of Regulation (EU) 2026/1388 excludes herbicide tolerance and known insecticidal substances from NGT-1 (category 1, exempt from GMO legislation). Productivity / quality / disease_resistance are eligible for NGT-1 if the other rules hold.">?</span></span>
                 <span>NGT-1 rule</span>
               </label>
               <select id="ngt_target_trait_class">
@@ -393,52 +393,71 @@
             </div>
             <div class="field">
               <label>
-                <span>Donor source <span class="tip" tabindex="0" data-tip="Origin of the edited allele. Annex I defines the breeder's gene pool as DNA from the same species or any species capable of being cross-bred (including via advanced breeding techniques). cross_species introduces foreign DNA and disqualifies NGT-1.">?</span></span>
+                <span>Donor source <span class="tip" tabindex="0" data-tip="Origin of the DNA that is brought in. The gene pool for conventional breeding is the same species and species that can be crossed with it. DNA from outside the gene pool puts the plant outside the NGT regulation: ordinary GMO legislation applies. A change of up to 20 nucleotides without any transferred DNA is 'none'.">?</span></span>
                 <span>NGT-1 rule</span>
               </label>
               <select id="ngt_donor_source">
                 <option value="">— not set (unclassifiable) —</option>
-                <option value="none">none (no donor DNA — Path (i))</option>
+                <option value="none">none (no donor DNA)</option>
                 <option value="same_species">same species</option>
                 <option value="same_gene_pool">same gene pool (cross-breedable)</option>
-                <option value="cross_species">cross species (excludes NGT-1)</option>
+                <option value="cross_species">another species, not cross-breedable (outside the NGT regulation)</option>
               </select>
             </div>
             <div class="field">
               <label>
-                <span>Variant type <span class="tip" tabindex="0" data-tip="Annex I distinguishes two NGT-1 paths. Path (i): SNV / small insert (≤20 nt) / deletion / inversion, anywhere in genome. Path (ii): any-size contiguous DNA from the breeder's gene pool, only if no endogenous gene is disrupted. Default is snv_or_small (Path (i)).">?</span></span>
-                <span>Annex I path</span>
+                <span>Variant type <span class="tip" tabindex="0" data-tip="Annex I has two groups. Point 1, targeted mutagenesis: a change or insertion of up to 20 nucleotides, or a deletion of any length; at most three per protein-coding sequence. Point 2, cisgenesis: DNA from the gene pool, an inversion or a translocation, under one of two conditions asked below. In total at most 20 per monoploid genome.">?</span></span>
+                <span>Annex I</span>
               </label>
               <select id="ngt_variant_type">
-                <option value="">— default: snv_or_small (Path (i)) —</option>
-                <option value="snv_or_small">SNV or small insert ≤ 20 nt (Path (i))</option>
-                <option value="inversion">inversion of any size (Path (i))</option>
-                <option value="deletion">deletion of any size (Path (i))</option>
-                <option value="gene_pool_insertion">gene-pool insertion (Path (ii))</option>
+                <option value="">— default: small change, point 1 —</option>
+                <option value="snv_or_small">change or insertion ≤ 20 nt (point 1)</option>
+                <option value="deletion">deletion of any length (point 1)</option>
+                <option value="gene_pool_insertion">gene-pool insertion (point 2)</option>
+                <option value="inversion">inversion (point 2)</option>
+                <option value="translocation">translocation (point 2)</option>
               </select>
+            </div>
+            <div class="field" id="ngt_coding_sequence_field">
+              <label>
+                <span>Most edits in one coding sequence <span class="tip" tabindex="0" data-tip="Annex I allows at most three modifications for each protein-coding sequence; introns and regulatory sequences are not counted. The model knows loci, not genes, so with more than three edits it has to ask. Leave empty if you do not know: the result is then 'unclassifiable'.">?</span></span>
+                <span>limit 3</span>
+              </label>
+              <input id="ngt_max_edits_per_coding_sequence" type="number" min="0" max="20" step="1" placeholder="needed for more than 3 edits">
             </div>
             <div class="field" id="ngt_endogenous_gene_field" hidden>
               <label>
-                <span>Endogenous gene interrupted? <span class="tip" tabindex="0" data-tip="REQUIRED for Path (ii) gene-pool insertions. Annex I: 'shall not disrupt any endogenous genes'. If you cannot confirm this, the classifier returns 'unclassifiable' and the run will NOT be granted NGT-1.">?</span></span>
-                <span>Path (ii) rule</span>
+                <span>Endogenous gene interrupted? <span class="tip" tabindex="0" data-tip="Annex I, point 2, needs one of two conditions. The first: no gene of the plant is interrupted, which includes interruptions that create chimeric proteins.">?</span></span>
+                <span>condition 1 of 2</span>
               </label>
               <select id="ngt_endogenous_gene_interrupted">
-                <option value="">— not declared (unclassifiable) —</option>
-                <option value="false">no — no endogenous gene disrupted</option>
-                <option value="true">yes — at least one endogenous gene disrupted</option>
+                <option value="">— not declared —</option>
+                <option value="false">no — no endogenous gene interrupted</option>
+                <option value="true">yes — at least one endogenous gene interrupted</option>
+              </select>
+            </div>
+            <div class="field" id="ngt_gene_pool_combination_field" hidden>
+              <label>
+                <span>Combination already in the gene pool? <span class="tip" tabindex="0" data-tip="The second condition of Annex I, point 2: the resulting combination of DNA sequences occurs in the gene pool for conventional breeding. One of the two conditions is enough.">?</span></span>
+                <span>condition 2 of 2</span>
+              </label>
+              <select id="ngt_combination_in_gene_pool">
+                <option value="">— not declared —</option>
+                <option value="true">yes — it occurs in the gene pool</option>
+                <option value="false">no</option>
               </select>
             </div>
             <div class="field">
               <label>
-                <span>Patent / licensing declaration <span class="tip" tabindex="0" data-tip="Optional. EU NGT-1 registration requires declaring patent rights. Record patent ID, licensing status, and notes here so they propagate into the JSON export. Per-run declaration in this MVP (not per-edit).">?</span></span>
-                <span>Issue 16</span>
+                <span>Patent / licensing declaration <span class="tip" tabindex="0" data-tip="Optional. An NGT-1 verification request comes with information on patents and licensing. Record patent ID, licensing status, and notes here so they propagate into the JSON export. Per-run declaration in this MVP (not per-edit).">?</span></span>
+                <span>optional</span>
               </label>
               <input id="ngt_patent_id" type="text" placeholder="patent number or 'none'" maxlength="200">
             </div>
             <div class="field">
               <label>
                 <span>Licensing status</span>
-                <span>Issue 16</span>
+                <span>optional</span>
               </label>
               <select id="ngt_licensing_status">
                 <option value="">— not set —</option>
@@ -552,7 +571,7 @@
                  Shown when axis = climate_scenario. Each row is a
                  {mode, severity} pair; empty mode means "skip this row".
                  Up to 5 used by the backend (sensitivityMaxValues). -->
-            <div class="sens-label sens-values-label" id="sensClimateValues" hidden style="display:grid; grid-template-columns:auto auto; gap:6px 10px; align-items:center; min-width:280px;">
+            <div class="sens-label sens-values-label" id="sensClimateValues" hidden>
               <strong style="grid-column:1/-1; font-size:13px;">Climate scenarios (up to 5)</strong>
               <select class="sens-climate-mode" data-row="0"><option value="">(skip)</option><option value="normal" selected>normal</option><option value="heat_burst_anthesis">heat_burst_anthesis</option><option value="heat_burst_booting">heat_burst_booting</option><option value="heat_grain_filling">heat_grain_filling</option><option value="combined_postflowering">combined_postflowering</option><option value="prolonged_heat">prolonged_heat</option><option value="drought_terminal">drought_terminal</option><option value="salinity_chronic">salinity_chronic</option></select>
               <input class="sens-climate-sev" data-row="0" type="number" min="0" max="1" step="0.1" value="0">

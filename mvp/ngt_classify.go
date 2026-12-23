@@ -1,34 +1,46 @@
 package main
 
 // v0.7.18 — Issue 13: NGT-1 vs NGT-2 classification engine.
+// v0.8.21 — Issue 51: brought in line with the adopted text.
 //
-// Applies the EU NGT regulation's "20/20 rule" (max 20 modifications, each
-// insertion ≤ 20 bp) plus the trait-class auto-exclusions to a planned edit
-// set. Returns one of:
+// Applies the equivalence criteria of Annex I and the excluded traits of
+// Annex II of Regulation (EU) 2026/1388 to a planned edit set. Returns:
 //
-//   NGT-1          — equivalent to conventionally bred; deregulated.
-//   NGT-2          — full GMO authorisation, traceability, labelling.
-//   unclassifiable — ambiguous (missing inputs); user must supply more info.
+//   NGT-1          — equivalent to conventional plants; exempt from GMO law
+//                    after a verification procedure.
+//   NGT-2          — any other NGT plant; GMO law applies with adaptations.
+//   outside-NGT    — carries genetic material from outside the gene pool for
+//                    conventional breeding; the regulation does not cover it
+//                    and ordinary GMO law applies.
+//   unclassifiable — an input that decides the category is missing.
 //
 // The classifier is intentionally pure: no I/O, no globals, easy to test.
 // Final regulatory category in the real world is decided by competent
 // authorities; this is a *planning aid*. The ConfidenceNote on every result
 // carries that disclaimer verbatim.
 //
-// References:
-//   Council adopted regulation 2026-04-21 (applies mid-2028).
-//   "20/20 rule": Commission proposal of July 2023, Annex I.
-//   Auto-exclusions: herbicide tolerance, production of known insecticidal
-//   substances → NGT-2 by default.
+// Annex I, shortened:
+//   (1) Targeted mutagenesis: substitution or insertion of no more than 20
+//       nucleotides, or deletion of any length; at most three modifications
+//       for each protein-coding sequence (introns and regulatory sequences
+//       are not subject to that limit).
+//   (2) Cisgenesis: insertion of, or substitution with, continuous sequences
+//       of the gene pool for conventional breeding; inversion or translocation
+//       of continuous endogenous sequences. At least one condition must hold:
+//       (i) the result is a combination that occurs in that gene pool, or
+//       (ii) no endogenous gene is interrupted, chimeric proteins included.
+//   (3) Points 1 and 2 together: at most 20 modifications per monoploid genome.
 
 import (
 	"fmt"
+	"strings"
 )
 
 const (
 	maxModificationsNGT1 = 20
-	maxInsertBpNGT1      = 20
-	ngtDisclaimer        = "Not legal advice. Classification is a planning aid based on Annex I of the EU NGT Regulation (Council adoption 2026-04-21, applies from mid-2028). Final regulatory category is determined by competent authorities."
+	// maxPerCodingSequenceNGT1 applies to targeted mutagenesis only.
+	maxPerCodingSequenceNGT1 = 3
+	ngtDisclaimer            = "Not legal advice. Classification is a planning aid based on Annexes I and II of Regulation (EU) 2026/1388 of 17 June 2026 (applies from 17 July 2028). Final regulatory category is determined by competent authorities."
 )
 
 // NGTContext holds the run-level user inputs the classifier needs.
@@ -42,25 +54,28 @@ type NGTContext struct {
 
 	// DonorSource describes the origin of edited alleles.
 	// One of: "none" | "same_species" | "same_gene_pool" | "cross_species" |
-	// "" (unset). "cross_species" disqualifies NGT-1 (introduces foreign DNA).
+	// "" (unset). "cross_species" means DNA from outside the gene pool: the
+	// plant falls outside the NGT regulation and ordinary GMO law applies.
 	DonorSource string `json:"donor_source"`
 
-	// v0.7.19 — Issue 32. VariantType narrows the NGT-1 path:
-	//   ""              → defaults to "snv_or_small" (Path (i), backward-compat).
-	//   "snv_or_small"  → Path (i): substitution/insertion ≤ 20 nt anywhere.
-	//   "inversion"     → Path (i): any-size inversion anywhere in genome.
-	//   "deletion"      → Path (i): any-size deletion anywhere.
-	//   "gene_pool_insertion" → Path (ii): any-size contiguous DNA from the
-	//                   breeder's gene pool; REQUIRES EndogenousGeneInterrupted
-	//                   to be set and false to pass NGT-1.
+	// VariantType selects the point of Annex I:
+	//   "" or "snv_or_small"  → point 1: substitution/insertion ≤ 20 nt.
+	//   "deletion"            → point 1: deletion of any length.
+	//   "gene_pool_insertion" → point 2: continuous DNA from the gene pool.
+	//   "inversion"           → point 2: endogenous sequence turned round.
+	//   "translocation"       → point 2: endogenous sequence moved.
 	VariantType string `json:"variant_type,omitempty"`
 
-	// v0.7.19 — Issue 32. Only meaningful when VariantType == "gene_pool_insertion".
-	// nil = "not yet evaluated" → classifier returns unclassifiable.
-	// true = at least one planned insertion locus disrupts an endogenous gene
-	//        → disqualifies NGT-1 (per Annex I Path (ii)).
-	// false = operator has confirmed no endogenous gene is disrupted → NGT-1 eligible.
+	// MaxEditsPerCodingSequence (point 1) is the largest number of planned
+	// modifications inside one protein-coding sequence, not counting introns
+	// and regulatory sequences. Only needed when more than three edits are
+	// planned: the model knows loci, not genes. nil = not declared.
+	MaxEditsPerCodingSequence *int `json:"max_edits_per_coding_sequence,omitempty"`
+
+	// EndogenousGeneInterrupted and CombinationInGenePool are the two
+	// conditions of point 2; one of them is enough. nil = not declared.
 	EndogenousGeneInterrupted *bool `json:"endogenous_gene_interrupted,omitempty"`
+	CombinationInGenePool     *bool `json:"combination_in_gene_pool,omitempty"`
 
 	// Issue 16 — optional, informational. EU NGT-1 registration requires
 	// declaring patent rights; these fields propagate into the JSON export so
@@ -84,69 +99,51 @@ type NGTClassification struct {
 // the user can't smuggle in unknown values and have them silently default
 // to "passes".
 var validNGTTraitClasses = map[string]bool{
-	"productivity":         true,
-	"quality":              true,
-	"disease_resistance":   true,
-	"herbicide_tolerance":  true,
-	"insecticidal":         true,
+	"productivity":        true,
+	"quality":             true,
+	"disease_resistance":  true,
+	"herbicide_tolerance": true,
+	"insecticidal":        true,
 }
 var validNGTDonorSources = map[string]bool{
-	"none":            true,
-	"same_species":    true,
-	"same_gene_pool":  true,
-	"cross_species":   true,
+	"none":           true,
+	"same_species":   true,
+	"same_gene_pool": true,
+	"cross_species":  true,
 }
 
 // v0.7.19 — Issue 32. Recognised variant_type values.
 var validNGTVariantTypes = map[string]bool{
 	"snv_or_small":        true,
-	"inversion":           true,
 	"deletion":            true,
 	"gene_pool_insertion": true,
+	"inversion":           true,
+	"translocation":       true,
 }
 
-// genePoolDonorSources are the donor_source values that are consistent with
-// a Path (ii) gene_pool_insertion. cross_species and none are not — neither
-// represents an allele drawn from the breeder's gene pool as Annex I defines
-// it (same species or any species capable of being cross-bred including via
-// advanced breeding techniques).
+// genePoolDonorSources are the donor_source values consistent with a
+// gene_pool_insertion: DNA of the same species or of a species that can be
+// crossed with it.
 var genePoolDonorSources = map[string]bool{
 	"same_species":   true,
 	"same_gene_pool": true,
 }
 
 // ngtTraitClassExclusions maps trait-class values that disqualify NGT-1
-// even when the 20/20 numerical limits are satisfied. (Article on
-// excluded categories — see file header references.)
+// even when Annex I is satisfied (Annex II).
 var ngtTraitClassExclusions = map[string]string{
-	"herbicide_tolerance": "target trait class 'herbicide_tolerance' is excluded from NGT-1 by regulation",
-	"insecticidal":        "target trait class 'insecticidal' is excluded from NGT-1 by regulation",
+	"herbicide_tolerance": "target trait class 'herbicide_tolerance' is excluded from NGT-1 by Annex II",
+	"insecticidal":        "target trait class 'insecticidal' is excluded from NGT-1 by Annex II",
 }
 
-// ClassifyEditSet evaluates the planned edit set under the EU NGT
-// Regulation Annex I criteria. It is pure: same inputs → same output.
-//
-// Annex I distinguishes two NGT-1 paths inside the 20-modification envelope:
-//
-//	Path (i)  — deletions or inversions of any number of nucleotides, OR
-//	            insertions/substitutions of ≤ 20 arbitrary nucleotides,
-//	            anywhere in the genome.
-//	Path (ii) — insertions/substitutions of any-sized contiguous DNA from the
-//	            breeder's gene pool — only if no endogenous gene is disrupted.
-//
-// The MVP models all edits at marker-level (SNV-equivalent). The classifier
-// represents the path choice through ctx.VariantType:
-//   - "snv_or_small" (default) / "inversion" / "deletion" → Path (i)
-//   - "gene_pool_insertion"                               → Path (ii)
-//
-// The 20-modification count rule applies to either path; Path (ii) additionally
-// requires EndogenousGeneInterrupted to be set and false. When operator hasn't
-// declared either VariantType or EndogenousGeneInterrupted for a gene_pool_
-// insertion the classifier returns unclassifiable — it must never silently
-// guess on a Path (ii) case.
+// ClassifyEditSet evaluates the planned edit set. It is pure: same inputs →
+// same output. An edited locus counts as one modification of the monoploid
+// genome. Whatever the category depends on and the operator has not declared
+// gives "unclassifiable": the classifier must never silently guess.
 func ClassifyEditSet(edits []EditCandidate, ctx NGTContext) NGTClassification {
 	var disq []string
 	var reasons []string
+	outside := false // genetic material from outside the gene pool
 
 	// Edge case: no edits.
 	n := len(edits)
@@ -158,16 +155,14 @@ func ClassifyEditSet(edits []EditCandidate, ctx NGTContext) NGTClassification {
 		}
 	}
 
-	// Rule 1: count ≤ 20 (applies to both Path (i) and Path (ii)).
+	// Annex I point 3: count ≤ 20 per monoploid genome.
 	if n > maxModificationsNGT1 {
-		disq = append(disq, fmt.Sprintf("count exceeds %d-modifications limit (%d edits)", maxModificationsNGT1, n))
+		disq = append(disq, fmt.Sprintf("%d edits exceed the limit of %d modifications per monoploid genome (Annex I, point 3)", n, maxModificationsNGT1))
 	} else {
-		reasons = append(reasons, fmt.Sprintf("%d edits — within the %d-modifications NGT-1 limit", n, maxModificationsNGT1))
+		reasons = append(reasons, fmt.Sprintf("%d edits — within the limit of %d modifications per monoploid genome (Annex I, point 3)", n, maxModificationsNGT1))
 	}
 
-	// v0.7.19 — Issue 32. Variant-type validation. Empty defaults to
-	// "snv_or_small" (Path (i)) for backward compatibility with v0.7.18
-	// payloads that omit the field.
+	// Variant type. Empty defaults to "snv_or_small", as it always has.
 	variantType := ctx.VariantType
 	if variantType == "" {
 		variantType = "snv_or_small"
@@ -176,12 +171,12 @@ func ClassifyEditSet(edits []EditCandidate, ctx NGTContext) NGTClassification {
 		return NGTClassification{
 			Category:       "unclassifiable",
 			Reasons:        reasons,
-			Disqualifiers:  append(disq, fmt.Sprintf("variant_type %q is not a recognised value (use one of snv_or_small, inversion, deletion, gene_pool_insertion)", ctx.VariantType)),
+			Disqualifiers:  append(disq, fmt.Sprintf("variant_type %q is not a recognised value (use one of snv_or_small, deletion, gene_pool_insertion, inversion, translocation)", ctx.VariantType)),
 			ConfidenceNote: ngtDisclaimer,
 		}
 	}
 
-	// Rule 2: trait class. Must be set; certain values auto-exclude.
+	// Annex II: trait class. Must be set; certain values exclude NGT-1.
 	if ctx.TargetTraitClass == "" {
 		return NGTClassification{
 			Category:       "unclassifiable",
@@ -204,7 +199,7 @@ func ClassifyEditSet(edits []EditCandidate, ctx NGTContext) NGTClassification {
 		reasons = append(reasons, fmt.Sprintf("trait class %q is not on the NGT-1 exclusion list", ctx.TargetTraitClass))
 	}
 
-	// Rule 3: donor source. Must be set; cross_species auto-excludes.
+	// Donor source. Must be set; cross_species leaves the regulation.
 	if ctx.DonorSource == "" {
 		return NGTClassification{
 			Category:       "unclassifiable",
@@ -222,39 +217,72 @@ func ClassifyEditSet(edits []EditCandidate, ctx NGTContext) NGTClassification {
 		}
 	}
 	if ctx.DonorSource == "cross_species" {
-		disq = append(disq, "donor_source 'cross_species' introduces foreign DNA — disqualifies NGT-1")
+		outside = true
+		disq = append(disq, "donor_source 'cross_species' brings in foreign DNA from outside the gene pool for conventional breeding: such a plant is not an NGT plant under the regulation, and ordinary GMO law applies. If a change of up to 20 nucleotides only copies an idea from another species and no DNA is transferred, set donor_source to 'none'")
 	} else {
-		reasons = append(reasons, fmt.Sprintf("donor_source %q is consistent with NGT-1 eligibility", ctx.DonorSource))
+		reasons = append(reasons, fmt.Sprintf("donor_source %q is within the scope of the NGT regulation", ctx.DonorSource))
 	}
 
-	// v0.7.19 — Issue 32. Path-specific checks.
+	var missing string
 	switch variantType {
-	case "snv_or_small":
-		reasons = append(reasons, "Path (i): SNV / small insertion-substitution; insertions implicitly ≤ 20 nt at marker resolution.")
-	case "inversion":
-		reasons = append(reasons, "Path (i): inversion of any size, anywhere in genome — allowed.")
-	case "deletion":
-		reasons = append(reasons, "Path (i): deletion of any size, anywhere in genome — allowed.")
-	case "gene_pool_insertion":
-		// Path (ii): donor must be gene-pool; endogenous gene check is mandatory.
-		if !genePoolDonorSources[ctx.DonorSource] {
-			disq = append(disq, fmt.Sprintf("Path (ii) gene-pool insertion requires donor_source 'same_species' or 'same_gene_pool'; got %q", ctx.DonorSource))
-		}
-		if ctx.EndogenousGeneInterrupted == nil {
-			return NGTClassification{
-				Category:       "unclassifiable",
-				Reasons:        reasons,
-				Disqualifiers:  append(disq, "Path (ii) gene-pool insertion requires endogenous_gene_interrupted to be declared (true/false) — operator must confirm no endogenous gene is disrupted before NGT-1 can be granted"),
-				ConfidenceNote: ngtDisclaimer,
-			}
-		}
-		if *ctx.EndogenousGeneInterrupted {
-			disq = append(disq, "Path (ii) gene-pool insertion disrupts an endogenous gene — excluded from NGT-1 by Annex I (\"shall not disrupt any endogenous genes\")")
+	case "snv_or_small", "deletion":
+		if variantType == "deletion" {
+			reasons = append(reasons, "Targeted mutagenesis: deletions of any length are allowed (Annex I, point 1).")
 		} else {
-			reasons = append(reasons, "Path (ii) gene-pool insertion: operator declared no endogenous gene is disrupted.")
+			reasons = append(reasons, "Targeted mutagenesis: substitutions and insertions of up to 20 nucleotides are allowed (Annex I, point 1); the model edits single markers, so the size is yours to confirm.")
+		}
+		m := ctx.MaxEditsPerCodingSequence
+		switch {
+		case n <= maxPerCodingSequenceNGT1:
+			reasons = append(reasons, fmt.Sprintf("%d edits cannot exceed the limit of %d per protein-coding sequence.", n, maxPerCodingSequenceNGT1))
+		case m == nil:
+			missing = fmt.Sprintf("missing max_edits_per_coding_sequence — Annex I allows at most %d modifications in one protein-coding sequence (introns and regulatory sequences are not counted). The model knows loci, not genes: state the largest number planned within one coding sequence", maxPerCodingSequenceNGT1)
+		case *m < 0:
+			missing = "max_edits_per_coding_sequence must not be negative"
+		case *m > maxPerCodingSequenceNGT1:
+			disq = append(disq, fmt.Sprintf("%d modifications in one protein-coding sequence exceed the limit of %d (Annex I, point 1)", *m, maxPerCodingSequenceNGT1))
+		default:
+			reasons = append(reasons, fmt.Sprintf("You declared at most %d modification(s) per protein-coding sequence; the limit is %d.", *m, maxPerCodingSequenceNGT1))
+		}
+	default: // gene_pool_insertion, inversion, translocation: Annex I point 2
+		if variantType == "gene_pool_insertion" {
+			if !genePoolDonorSources[ctx.DonorSource] {
+				disq = append(disq, fmt.Sprintf("a gene-pool insertion requires donor_source 'same_species' or 'same_gene_pool'; got %q", ctx.DonorSource))
+			}
+			reasons = append(reasons, "Cisgenesis: continuous DNA from the gene pool, of any length (Annex I, point 2).")
+		} else {
+			reasons = append(reasons, fmt.Sprintf("%s of a continuous endogenous sequence, of any length (Annex I, point 2).", strings.ToUpper(variantType[:1])+variantType[1:]))
+		}
+		cut, inPool := ctx.EndogenousGeneInterrupted, ctx.CombinationInGenePool
+		switch {
+		case cut != nil && !*cut:
+			reasons = append(reasons, "You declared that no endogenous gene is interrupted; this satisfies the condition of point 2.")
+		case inPool != nil && *inPool:
+			reasons = append(reasons, "You declared that the resulting combination of sequences already occurs in the gene pool; this satisfies the condition of point 2.")
+		case cut != nil && inPool != nil:
+			disq = append(disq, "an endogenous gene is interrupted and the resulting combination does not occur in the gene pool: neither condition of Annex I, point 2, holds")
+		default:
+			missing = "Annex I, point 2, needs one of two conditions: no endogenous gene is interrupted (endogenous_gene_interrupted = false), or the resulting combination already occurs in the gene pool (combination_in_gene_pool = true). Declare them to classify"
 		}
 	}
 
+	if outside {
+		return NGTClassification{
+			Category:       "outside-NGT",
+			Reasons:        reasons,
+			Disqualifiers:  disq,
+			ConfidenceNote: ngtDisclaimer,
+		}
+	}
+	// A definite failure decides the category even if something else is unknown.
+	if len(disq) == 0 && missing != "" {
+		return NGTClassification{
+			Category:       "unclassifiable",
+			Reasons:        reasons,
+			Disqualifiers:  []string{missing},
+			ConfidenceNote: ngtDisclaimer,
+		}
+	}
 	if len(disq) > 0 {
 		return NGTClassification{
 			Category:       "NGT-2",

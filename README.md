@@ -41,13 +41,14 @@ BreedOS runs Monte Carlo simulations of a breeding population under competing se
 - **Diversity-preserving**, **balanced**, **OCS-like** (gain under a similarity penalty), **cross planner** (distant mating pairs).
 - **Genomic selection mock**: prediction with a configurable accuracy (`genomic_accuracy`, default √h²) that decays as VG erodes. A placeholder for GBLUP / Bayesian / ML predictors.
 - **Imported GEBV**: generation-0 parents ranked by breeding values from your own rrBLUP / BGLR / sommer / AlphaSimR pipeline. Without phenotypes, marker effects are back-solved from the same GEBVs (≥ 20 genotyped lines), so the simulated trait is the one they predict.
-- **CRISPR-enabled**: balanced + CRISPR seed and edit-aware introgression. Candidate edits are classified edit / cross / wait, with an EU NGT-1 / NGT-2 planning classification under Annex I (not legal advice).
+- **CRISPR-enabled**: balanced + CRISPR seed and edit-aware introgression. Candidate edits are classified edit / cross / wait, with a planning classification under Annexes I and II of Regulation (EU) 2026/1388 on new genomic techniques: NGT-1, NGT-2 or outside the regulation (not legal advice).
 - **Ancestral introgression** for climate-stress scenarios. The landrace lines are enriched for stress-adapted alleles and depleted at yield-potential loci.
 - **Target-environment selection** (with a climate scenario): selection on the target mix of normal and stress seasons, instead of normal-season nurseries.
 
 ### Decision layer
 
 - Replicates are aggregated with a worker pool and scored on a risk-adjusted rank.
+- The recommendation carries its own confidence: 500 bootstrap resamples of the replicates give the share in which it still comes first, the closest rival, and the number of replicates that would separate them. Risk probabilities come with 95 % Wilson intervals. This covers chance inside a run, not other founders or traits.
 - The Pareto frontier is shown on gain × combined risk, with N-D dominance for multi-trait runs.
 - Hard constraints (max F, max diversity loss, min gain, min parents, max risk) select the best feasible strategy.
 - A sensitivity sweep asks: does the recommendation hold across h², selection %, weights, or climate scenarios?
@@ -157,6 +158,7 @@ Minimal request (omitted fields take defaults):
 - genome: `chromosomes` (default 10), `chromosome_length_morgans` (default 1.0), `genomic_accuracy` (default √h²);
 - time axis: `cycle_years` (0 = off), `genomic_cycle_years` (default `cycle_years`).
 - OCS: `target_delta_f` (default 0.01);
+- replicates: `replicates` (1–100; default 10, fewer if the run would exceed the work limit). `decision.confidence` in the response says whether that was enough;
 - ploidy: `ploidy` (2 or 4; 0 = from the data, diploid for synthetic runs);
 - gene pyramiding: `pyramid_genes` (1–8 synthetic target genes) or `target_loci` (column names of an uploaded table), `marker_distance_cm` (0 = the marker is the gene), `backcross_generations` (0 = no MABC strategy) and `recurrent_parent` (an id of the table; default: the best founder without target alleles).
 

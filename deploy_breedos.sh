@@ -33,6 +33,12 @@ fi
 
 BINARY_NAME="${BREEDOS_BINARY:-breedos}"
 
+# Optional SSH port; without it ssh and scp use their own configuration.
+if [[ -n "${BREEDOS_DEPLOY_PORT:-}" ]]; then
+  ssh() { command ssh -p "$BREEDOS_DEPLOY_PORT" "$@"; }
+  scp() { command scp -P "$BREEDOS_DEPLOY_PORT" "$@"; }
+fi
+
 print_help() {
   cat <<EOF
 deploy_breedos.sh — build + scp the breedos binary to a remote host as <binary>.UPDATE
@@ -50,6 +56,7 @@ CONFIGURATION
   Expected variables (see .env.example for a template):
     BREEDOS_DEPLOY_TARGET   user@host:/absolute/path/to/engine/   (required)
     BREEDOS_BINARY          breedos                               (optional, default: breedos)
+    BREEDOS_DEPLOY_PORT     22                                    (optional SSH port)
 
   To create it from the template:
     cp ${ENV_EXAMPLE} ${ENV_FILE}

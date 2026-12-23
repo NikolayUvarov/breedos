@@ -206,6 +206,9 @@ type DecisionSummary struct {
 	// (best risk-adjusted) strategy, keyed by trait name. Populated only on
 	// multi-trait runs.
 	PerTraitGain map[string]float64 `json:"per_trait_gain,omitempty"`
+	// v0.8.21, Issue 50. How often the recommended strategy stays first when
+	// the replicates are resampled.
+	Confidence *RecommendationConfidence `json:"confidence,omitempty"`
 }
 
 type Tradeoff struct {
@@ -296,6 +299,10 @@ type FinalStats struct {
 	ProbabilityInbreedingBreach  float64  `json:"probability_inbreeding_breach"`
 	ProbabilityDiversityCollapse float64  `json:"probability_diversity_collapse"`
 	ProbabilityRareUsefulLoss    float64  `json:"probability_rare_useful_loss"`
+	// v0.8.21. 95 % Wilson intervals of the three probabilities above.
+	InbreedingBreachCI  [2]float64 `json:"probability_inbreeding_breach_ci"`
+	DiversityCollapseCI [2]float64 `json:"probability_diversity_collapse_ci"`
+	RareUsefulLossCI    [2]float64 `json:"probability_rare_useful_loss_ci"`
 	RiskAdjustedScore            float64  `json:"risk_adjusted_score"`
 	DecisionRank                 int      `json:"decision_rank"`
 	ParetoOptimal                bool     `json:"pareto_optimal"`
@@ -1131,10 +1138,11 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 		}
 	}
 	reportProgress(progress, 5, "initial population, candidate edits, and strategy set ready")
-	results := simulateStrategiesDecisionEngine(req, strategies, model, initial, metricEffects, effects, gxe, baseFreq, baseDiversity, baseMean, rareUsefulAtStart, candidates, progress, snapshot)
+	results, reps := simulateStrategiesDecisionEngine(req, strategies, model, initial, metricEffects, effects, gxe, baseFreq, baseDiversity, baseMean, rareUsefulAtStart, candidates, progress, snapshot)
 	annotateDecisionScores(results)
 	annotateFeasibility(req, results, baseDiversity)
-	decision := buildDecisionSummary(req, results, baseDiversity, reportFacts{effectsSource: effectsSource, multiAllelic: gm.layout != nil, gxe: gxe != nil})
+	confidence := recommendationConfidence(req, strategies, reps, results, baseDiversity)
+	decision := buildDecisionSummary(req, results, baseDiversity, reportFacts{effectsSource: effectsSource, multiAllelic: gm.layout != nil, gxe: gxe != nil, confidence: confidence})
 	// v0.7.18 — Issue 13/15. Classify the planned edit set under the EU NGT
 	// regulation. Only attach when the user actually planned edits; otherwise
 	// the field is omitted from the JSON (omitempty).
@@ -1528,10 +1536,15 @@ type strategyTaskResult struct {
 	Result        StrategyResult
 }
 
-func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfig, model runModel, initial []organism, effects, selEffects []float64, gxe *gxeModel, baseFreq []float64, baseDiversity, baseMean float64, rareUsefulAtStart []usefulAllele, candidates []EditCandidate, progress progressFunc, snapshot snapshotFunc) []StrategyResult {
+func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfig, model runModel, initial []organism, effects, selEffects []float64, gxe *gxeModel, baseFreq []float64, baseDiversity, baseMean float64, rareUsefulAtStart []usefulAllele, candidates []EditCandidate, progress progressFunc, snapshot snapshotFunc) ([]StrategyResult, [][]StrategyResult) {
 	strategyCount := len(strategies)
 	jobCount := strategyCount * req.Replicates
+	// By replicate number, not by arrival: the confidence bootstrap must not
+	// depend on which worker finished first (v0.8.21).
 	resultsByStrategy := make([][]StrategyResult, strategyCount)
+	for i := range resultsByStrategy {
+		resultsByStrategy[i] = make([]StrategyResult, req.Replicates)
+	}
 	totalSteps := 0
 	for _, cfg := range strategies {
 		totalSteps += req.Replicates * generationsFor(req, cfg)
@@ -1666,13 +1679,13 @@ func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfi
 		close(out)
 	}()
 	for item := range out {
-		resultsByStrategy[item.StrategyIndex] = append(resultsByStrategy[item.StrategyIndex], item.Result)
+		resultsByStrategy[item.StrategyIndex][item.Replicate] = item.Result
 	}
 	aggregated := make([]StrategyResult, strategyCount)
 	for i, cfg := range strategies {
 		aggregated[i] = aggregateReplicates(req, cfg, resultsByStrategy[i], baseDiversity)
 	}
-	return aggregated
+	return aggregated, resultsByStrategy
 }
 
 func effectiveWorkerCount(requested, jobCount int) int {
@@ -1788,7 +1801,10 @@ func aggregateReplicates(req SimRequest, cfg strategyConfig, reps []StrategyResu
 		}
 	}
 	finalMetric := metrics[len(metrics)-1]
-	final := FinalStats{TraitMean: finalMetric.TraitMean, GeneticGain: finalMetric.GeneticGain, Diversity: finalMetric.Diversity, Inbreeding: finalMetric.Inbreeding, AlleleDrift: finalMetric.AlleleDrift, RareUsefulLost: finalMetric.RareUsefulLost, FixedLoci: finalMetric.FixedLoci, FavorableFixed: finalMetric.FavorableFixed, UnfavorableFixed: finalMetric.UnfavorableFixed, EffectiveParents: finalMetric.EffectiveParents, Replicates: len(reps), GainStd: round4(stddev(gains)), DiversityStd: round4(stddev(divs)), InbreedingStd: round4(stddev(inbr)), ProbabilityInbreedingBreach: round4(float64(inbreedingBreaches) / float64(len(reps))), ProbabilityDiversityCollapse: round4(float64(diversityCollapses) / float64(len(reps))), ProbabilityRareUsefulLoss: round4(float64(rareLossEvents) / float64(len(reps)))}
+	final := FinalStats{TraitMean: finalMetric.TraitMean, GeneticGain: finalMetric.GeneticGain, Diversity: finalMetric.Diversity, Inbreeding: finalMetric.Inbreeding, AlleleDrift: finalMetric.AlleleDrift, RareUsefulLost: finalMetric.RareUsefulLost, FixedLoci: finalMetric.FixedLoci, FavorableFixed: finalMetric.FavorableFixed, UnfavorableFixed: finalMetric.UnfavorableFixed, EffectiveParents: finalMetric.EffectiveParents, Replicates: len(reps), GainStd: round4(replicateSpread(gains)), DiversityStd: round4(replicateSpread(divs)), InbreedingStd: round4(replicateSpread(inbr)), ProbabilityInbreedingBreach: round4(float64(inbreedingBreaches) / float64(len(reps))), ProbabilityDiversityCollapse: round4(float64(diversityCollapses) / float64(len(reps))), ProbabilityRareUsefulLoss: round4(float64(rareLossEvents) / float64(len(reps)))}
+	final.InbreedingBreachCI = wilson95(inbreedingBreaches, len(reps))
+	final.DiversityCollapseCI = wilson95(diversityCollapses, len(reps))
+	final.RareUsefulLossCI = wilson95(rareLossEvents, len(reps))
 	final.GeneticGainSigma = finalMetric.GainSigma
 	final.AllelesAtStart, final.AllelesRetained = metrics[0].AllelesRetained, finalMetric.AllelesRetained
 	if finalMetric.TargetFreq != nil {
@@ -1991,7 +2007,8 @@ func buildDecisionSummary(req SimRequest, results []StrategyResult, baseDiversit
 		if isBaselineStrategy(results[i].Code) && !isBaselineStrategy(results[first].Code) {
 			continue
 		}
-		if results[i].Final.RiskAdjustedScore > results[bestRiskIdx].Final.RiskAdjustedScore {
+		// Equal scores go to the higher gain, as in the ranking.
+		if f, b := results[i].Final, results[bestRiskIdx].Final; f.RiskAdjustedScore > b.RiskAdjustedScore || (f.RiskAdjustedScore == b.RiskAdjustedScore && f.GeneticGain > b.GeneticGain) {
 			bestRiskIdx = i
 		}
 		if results[i].Final.GeneticGain > results[bestGainIdx].Final.GeneticGain {
@@ -2027,7 +2044,11 @@ func buildDecisionSummary(req SimRequest, results []StrategyResult, baseDiversit
 	}
 	if len(constraintsApplied) > 0 {
 		if bestFeasibleIdx >= 0 {
-			interpretation = append(interpretation, fmt.Sprintf("Best strategy that satisfies your %d constraint(s): %s (risk-adjusted score %.4f).", len(constraintsApplied), bestFeasibleName, results[bestFeasibleIdx].Final.RiskAdjustedScore))
+			line := fmt.Sprintf("Best strategy that satisfies your %d constraint(s): %s (risk-adjusted score %.4f).", len(constraintsApplied), bestFeasibleName, results[bestFeasibleIdx].Final.RiskAdjustedScore)
+			if c := facts.confidence; c != nil && c.Resamples > 0 {
+				line += fmt.Sprintf(" It stays the best feasible one in %.0f%% of resamples.", 100*c.FeasibleShare)
+			}
+			interpretation = append(interpretation, line)
 		} else {
 			interpretation = append(interpretation, fmt.Sprintf("No strategy satisfies your %d constraint(s) — relax limits or expand the strategy set.", len(constraintsApplied)))
 		}
@@ -2082,15 +2103,16 @@ func buildDecisionSummary(req SimRequest, results []StrategyResult, baseDiversit
 		ConstraintsApplied:   constraintsApplied,
 		ParetoCodes:          pareto,
 		Interpretation:       interpretation,
+		Confidence:           facts.confidence,
 	}
 	d.Tradeoffs = buildTradeoffs(results, best, bestGain, lowest, pareto)
 	d.AvoidStrategies = buildAvoidList(results)
 	d.KeyAssumptions = buildKeyAssumptions(req, facts)
 	d.MissingDataWarnings = buildMissingDataWarnings(req, baseDiversity)
-	d.NextAnalysis = buildNextAnalysis(req, results, best, bestGain, pareto)
+	d.NextAnalysis = buildNextAnalysis(req, best, bestGain, pareto, facts.confidence)
 	d.HonestyBanner = buildHonestyBanner(req)
 	d.Limitations = buildLimitations(req, facts)
-	d.WhatCouldBeWrong = buildWhatCouldBeWrong(req, results, best, bestGain)
+	d.WhatCouldBeWrong = buildWhatCouldBeWrong(req, best, bestGain, facts.confidence)
 	d.SummaryText = buildSummaryText(req, d, best, bestGain, lowest)
 	return d
 }
@@ -2183,6 +2205,7 @@ type reportFacts struct {
 	effectsSource string // synthetic_qtl, estimated_from_phenotype, backsolved_from_gebv
 	multiAllelic  bool
 	gxe           bool
+	confidence    *RecommendationConfidence
 }
 
 // founderKind says where the founder genotypes came from: "upload",
@@ -2224,7 +2247,7 @@ func buildKeyAssumptions(req SimRequest, facts reportFacts) []string {
 func buildMissingDataWarnings(req SimRequest, baseDiversity float64) []string {
 	out := make([]string, 0)
 	if req.Replicates < 5 {
-		out = append(out, fmt.Sprintf("Only %d Monte Carlo replicates — uncertainty is wide; consider rerunning with ≥10 for deployable decisions.", req.Replicates))
+		out = append(out, fmt.Sprintf("Only %d Monte Carlo replicates: a risk that never occurred in them can still be as high as %.0f%%. Use 10 or more for a decision.", req.Replicates, 100*wilson95(0, req.Replicates)[1]))
 	}
 	if req.PopulationSize < 50 {
 		out = append(out, fmt.Sprintf("Small population (N=%d) amplifies drift; outcomes may be dominated by stochastic sampling rather than selection.", req.PopulationSize))
@@ -2388,15 +2411,18 @@ func buildLimitations(req SimRequest, facts reportFacts) []string {
 	return out
 }
 
-func buildWhatCouldBeWrong(req SimRequest, results []StrategyResult, best, bestGain StrategyResult) []string {
+func buildWhatCouldBeWrong(req SimRequest, best, bestGain StrategyResult, c *RecommendationConfidence) []string {
 	out := make([]string, 0, 6)
 	if best.Code != bestGain.Code {
 		gap := bestGain.Final.GeneticGain - best.Final.GeneticGain
 		out = append(out, fmt.Sprintf("Risk-adjusted leader '%s' is not the max-gain strategy. If your program tolerates higher inbreeding-breach probability than the %.2f threshold used here, '%s' (+%.4f gain) may be the right call instead.",
 			best.Name, req.InbreedingLimit, bestGain.Name, gap))
 	}
-	if req.Replicates < 10 {
-		out = append(out, fmt.Sprintf("With only %d Monte Carlo replicates, the strategy ranking may flip under a different random seed. Re-run with ≥10 replicates before treating this as a stable recommendation.", req.Replicates))
+	if c != nil && c.Verdict != verdictClear {
+		out = append(out, "The order of the leading strategies may be chance. "+c.Statement)
+	}
+	if c != nil && len(c.DependsOn) > 0 {
+		out = append(out, fmt.Sprintf("The risk-adjusted score is scaled between the best and the worst strategy of the run. Without %s in the comparison another strategy would lead, so the recommendation also depends on what it is compared with.", joinOr(c.DependsOn)))
 	}
 	if req.PopulationSize < 100 {
 		out = append(out, fmt.Sprintf("Small population (N=%d) means drift dominates many outcomes — real programs with N≥500 will see lower variance and the ranking may shift.", req.PopulationSize))
@@ -2415,7 +2441,10 @@ func buildWhatCouldBeWrong(req SimRequest, results []StrategyResult, best, bestG
 	return out
 }
 
-func buildNextAnalysis(req SimRequest, results []StrategyResult, best, bestGain StrategyResult, pareto []string) string {
+func buildNextAnalysis(req SimRequest, best, bestGain StrategyResult, pareto []string, c *RecommendationConfidence) string {
+	if c != nil && c.SuggestedReplicates > 0 {
+		return fmt.Sprintf("Re-run with replicates=%d: with %d the lead of '%s' may be chance.", c.SuggestedReplicates, c.Replicates, best.Name)
+	}
 	if best.Code == bestGain.Code {
 		return fmt.Sprintf("Strategy '%s' wins on both maximum gain and risk-adjusted score in this run. Confirm robustness by varying random seed across 3-5 runs before treating as deployable.", best.Name)
 	}
@@ -2424,9 +2453,6 @@ func buildNextAnalysis(req SimRequest, results []StrategyResult, best, bestGain 
 	}
 	if combinedRisk(bestGain.Final) >= 0.5 {
 		return fmt.Sprintf("Best-gain strategy '%s' has combined risk %.2f. Either accept the risk-adjusted leader as the deployable choice or explore narrower selection intensity / added diversity constraints.", bestGain.Name, combinedRisk(bestGain.Final))
-	}
-	if req.Replicates < 10 {
-		return fmt.Sprintf("Recommendation is consistent in this run; confirm by re-running with replicates=%d (≥10) to tighten uncertainty intervals.", req.Replicates+5)
 	}
 	return "Confirm by re-running with a different random seed and verify strategy ranking remains stable. If stable, sweep selection_percent ±5% to inspect sensitivity."
 }
@@ -2437,6 +2463,9 @@ func buildSummaryText(req SimRequest, d DecisionSummary, best, bestGain, lowest 
 	fmt.Fprintf(&b, "BreedOS decision report (%s; N=%d, replicates=%d, generations=%d). ",
 		source, req.PopulationSize, req.Replicates, req.Generations)
 	fmt.Fprintf(&b, "Recommended (risk-adjusted): %s (score %.4f, rank #%d). ", best.Name, best.Final.RiskAdjustedScore, best.Final.DecisionRank)
+	if d.Confidence != nil {
+		fmt.Fprintf(&b, "%s ", d.Confidence.Statement)
+	}
 	fmt.Fprintf(&b, "Max gain: %s (%.4f). Lowest risk: %s (combined risk %.4f). ", bestGain.Name, bestGain.Final.GeneticGain, lowest.Name, combinedRisk(lowest.Final))
 	if len(d.ConstraintsApplied) > 0 {
 		if d.BestFeasibleCode != "" {
@@ -2532,9 +2561,6 @@ func normalizeRequest(req *SimRequest) {
 		req.StrategySet = "core"
 	}
 	req.StrategySet = strings.ToLower(strings.TrimSpace(req.StrategySet))
-	if req.Replicates == 0 {
-		req.Replicates = 3
-	}
 	if req.InbreedingLimit == 0 {
 		req.InbreedingLimit = 0.25
 	}
@@ -2555,6 +2581,11 @@ func normalizeRequest(req *SimRequest) {
 	}
 	if req.MatingSystem == matingSSD && req.SSDGenerations == 0 {
 		req.SSDGenerations = defaultSSDGenerations
+	}
+	if req.Replicates == 0 {
+		// v0.8.21: 3 replicates rarely settle which strategy leads. A run too
+		// large for 10 gets as many as fit, but not fewer than the former 3.
+		req.Replicates = max(3, affordableReplicates(*req, len(buildStrategyConfigs(*req)), confidenceUsualRuns))
 	}
 }
 
@@ -2677,7 +2708,7 @@ func validateRequest(req SimRequest, strategyCount int) error {
 	if req.StrategySet != "core" && req.StrategySet != "advanced" {
 		return errors.New("strategy_set must be core or advanced")
 	}
-	if req.Replicates < 1 || req.Replicates > 100 {
+	if req.Replicates < 1 || req.Replicates > maxReplicates {
 		return errors.New("replicates must be between 1 and 100")
 	}
 	if req.WorkerCount < 0 || req.WorkerCount > 64 {
@@ -2690,7 +2721,7 @@ func validateRequest(req SimRequest, strategyCount int) error {
 		return errors.New("diversity_loss_limit must be in (0, 1]")
 	}
 	budget := simulationBudget(req, strategyCount)
-	if budget > 1500000000 {
+	if budget > simulationBudgetCap {
 		return fmt.Errorf("simulation budget too high: population_size * markers * (generations + 1) * strategies * replicates must be <= 1,500,000,000 for the MVP; got %d", budget)
 	}
 	// v0.7.24 — Issue 28. Climate scenario, if set, must reference a known
@@ -2702,6 +2733,9 @@ func validateRequest(req SimRequest, strategyCount int) error {
 	}
 	return nil
 }
+// simulationBudgetCap bounds one run, in cells (see simulationBudget).
+const simulationBudgetCap = 1500000000
+
 func simulationBudget(req SimRequest, strategyCount int) int64 {
 	// v0.8.4: maxGenerations so a shorter genomic cycle (Issue 35) is
 	// counted; conservative for the strategies on the longer cycle.
@@ -3081,14 +3115,20 @@ func selectOCSLike(pop []organism, scored []scoredIndividual, parentCount int, p
 	}
 	selected := []int{scored[0].idx}
 	used := map[int]bool{scored[0].idx: true}
+	// Similarity of each candidate to all selected so far, kept as a running
+	// sum: v0.8.21 adds one comparison per step instead of repeating them all.
+	ploidy := float64(ploidyOf(pop))
+	similarity := make([]float64, poolCount)
 	for len(selected) < parentCount {
+		newest := pop[selected[len(selected)-1]].geno
 		bestIdx, bestScore := -1, math.Inf(-1)
 		for i := 0; i < poolCount; i++ {
 			candidate := scored[i].idx
 			if used[candidate] {
 				continue
 			}
-			value := scored[i].score - penalty*avgSimilarityToSelected(pop, candidate, selected)
+			similarity[i] += genotypeSimilarityP(pop[candidate].geno, newest, ploidy)
+			value := scored[i].score - penalty*(similarity[i]/float64(len(selected)))
 			if value > bestScore {
 				bestScore = value
 				bestIdx = candidate
@@ -3101,17 +3141,6 @@ func selectOCSLike(pop []organism, scored []scoredIndividual, parentCount int, p
 		used[bestIdx] = true
 	}
 	return selected
-}
-func avgSimilarityToSelected(pop []organism, candidate int, selected []int) float64 {
-	if len(selected) == 0 {
-		return 0
-	}
-	var sum float64
-	ploidy := float64(ploidyOf(pop))
-	for _, idx := range selected {
-		sum += genotypeSimilarityP(pop[candidate].geno, pop[idx].geno, ploidy)
-	}
-	return sum / float64(len(selected))
 }
 func genotypeSimilarity(a, b []uint8) float64 { return genotypeSimilarityP(a, b, 2) }
 
@@ -3343,6 +3372,18 @@ func meanVar(vals []float64) (float64, float64) {
 	}
 	return mean, ss / float64(len(vals))
 }
+
+// replicateSpread is the standard deviation estimated from a sample of
+// replicates (divisor n − 1). v0.8.21: the population formula used before
+// showed 18 % too little spread at 3 replicates.
+func replicateSpread(vals []float64) float64 {
+	if len(vals) < 2 {
+		return 0
+	}
+	_, variance := meanVar(vals)
+	return math.Sqrt(variance * float64(len(vals)) / float64(len(vals)-1))
+}
+
 func stddev(vals []float64) float64 {
 	_, variance := meanVar(vals)
 	return math.Sqrt(math.Max(0, variance))
