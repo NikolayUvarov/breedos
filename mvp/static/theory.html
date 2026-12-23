@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BreedOS Theory — Promptogenesis (prompts as DNA, responses as phenotypes)</title>
-  <meta name="description" content="The BreedOS theory page: prompts as genotypes, LLM + context as developmental environment, responses as phenotypes. Mapping table, glossary, module roadmap, sources.">
+  <title>BreedOS Theory: the breeding model and Promptogenesis</title>
+  <meta name="description" content="The breeding model of BreedOS: formulas, checks against theory, limits. Then Promptogenesis: prompts as genotypes, LLM and context as developmental environment, responses as phenotypes.">
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="stylesheet" href="/style.css">
   <style>
@@ -21,6 +21,9 @@
     .theory .module-row .status { color: var(--muted); font-size: 13px; text-align: right; }
     @media (max-width: 600px) { .theory .module-row { grid-template-columns: 48px minmax(0, 1fr); } .theory .module-row .status { grid-column: 2; min-height: 0; margin-top: 0; text-align: left; } }
     .theory :target { background: rgba(143, 255, 209, 0.07); border-radius: 4px; padding: 2px 6px; margin: -2px -6px; }
+    .theory .f { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
+    .theory .card { margin-bottom: 18px; }
+    .theory li { margin-bottom: 6px; }
   </style>
 </head>
 <body>
@@ -37,9 +40,105 @@
   </nav>
 
   <main class="wrap section theory">
-    <div class="card" style="margin-bottom:18px">
+    <div class="card">
+      <div class="kicker">BreedOS Theory — breeding</div>
+      <h1 style="font-size:clamp(32px,5vw,56px); margin-bottom:12px">How the engine computes</h1>
+      <p class="lede">
+        Selection changes the population it selects from. The best parents of this cycle raise the mean now, and they also decide how much genetic variation is left for the next ten cycles. BreedOS runs the same founders through several selection strategies many times and shows both sides.
+      </p>
+      <p>The page has two parts. The first is the breeding model: its formulas, the checks against theory, and what is left out. The second, <a href="#prompts">Promptogenesis</a>, looks at prompts the same way: as a genotype that develops in an environment, varies, and can be selected. The code is <a href="https://github.com/NikolayUvarov/breedos">open</a>.</p>
+    </div>
+
+    <div class="card" id="cycle">
+      <h2 style="margin-top:0">One breeding cycle</h2>
+      <ol>
+        <li><strong>Phenotype.</strong> Each plant gets its genetic value plus a random environmental deviation. The environmental variance is set once, from the heritability you enter and the founders' genetic variance. When selection uses up genetic variance, heritability falls with it.</li>
+        <li><strong>Selection.</strong> The strategy picks parents: by phenotype, by genomic prediction, by family, by marker, or by a rule that limits relatedness.</li>
+        <li><strong>Crossing.</strong> Every offspring gets one gamete from each parent. Crossovers fall at random along each chromosome, so genes that sit close together tend to stay together.</li>
+        <li><strong>Accounting.</strong> Gain, inbreeding, diversity, and lost useful alleles are recorded, and the next cycle starts.</li>
+      </ol>
+      <p>A run repeats this for every strategy and every replicate. The report compares the strategies and says whether the replicates are enough to tell them apart.</p>
+    </div>
+
+    <div class="card" id="quantities">
+      <h2 style="margin-top:0">What is measured</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Quantity</th><th>Meaning</th><th>Formula</th></tr></thead>
+        <tbody>
+          <tr><td>Gain, σA</td><td>Rise of the mean genetic value, in units of the founders' additive genetic standard deviation</td><td class="f">(mean − founder mean) / σA</td></tr>
+          <tr><td>Inbreeding, F</td><td>Chance that two copies of a gene drawn from the population come from the same founder copy. Followed by labels, not guessed from marker similarity</td><td class="f">0 in the founders</td></tr>
+          <tr><td>ΔF</td><td>Rise of F per generation</td><td class="f">1 − (1 − F)<sup>1/t</sup></td></tr>
+          <tr><td>Effective size, Ne</td><td>Size of an ideal population that would become inbred at the same rate</td><td class="f">1 / (2ΔF); tetraploids 1 / (4ΔF)</td></tr>
+          <tr><td>Diversity, He</td><td>Expected heterozygosity, averaged over loci</td><td class="f">1 − Σp²</td></tr>
+          <tr><td>Recombination</td><td>Chance that two loci d Morgans apart are separated in one meiosis (Haldane)</td><td class="f">r = (1 − e<sup>−2d</sup>) / 2</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+
+    <div class="card" id="strategies">
+      <h2 style="margin-top:0">Selection rules with a theory behind them</h2>
+      <h3>Optimum contributions</h3>
+      <p>Parents get unequal numbers of offspring. The numbers maximise the expected gain while average relatedness rises no faster than the rate you set (Meuwissen 1997).</p>
+      <h3>Half-sib families</h3>
+      <p>For outcrossing crops. Seed is kept per mother, and the plants of one mother form a family of half sibs. A family mean averages out the environment of single plants, but only a quarter of the additive variance lies between half-sib families. With n plants per family, relationship r = 1/4 and t = r·h², the response relative to choosing single plants at the same intensity is (Falconer &amp; Mackay 1996, ch. 13):</p>
+      <ul>
+        <li>selection on family means: <span class="f">(1 + (n − 1)r) / √(n(1 + (n − 1)t))</span></li>
+        <li>selection inside families: <span class="f">(1 − r) · √((n − 1) / (n(1 − t)))</span></li>
+      </ul>
+      <p>With 20 plants per family, selection on family means gives 1.06 of the single-plant response at h² = 0.1 and 0.70 at h² = 0.5.</p>
+      <h3>Synthetic varieties</h3>
+      <p>A few chosen parents are intercrossed and their seed is multiplied. Two gametes of the first seed generation come from the same parent with chance 1/K, and then carry the same gene copy with chance 1/2. So the second generation from K unrelated parents that are not inbred has <span class="f">F = 1 / (2K)</span>. Few parents mean more gain and more inbreeding. The report gives the yield loss per 1% of inbreeding at which twice as many parents become the better choice.</p>
+      <h3>Marker-assisted backcrossing</h3>
+      <p>After the first cross and n backcrosses, a plant carries on average <span class="f">1 − (1/2)<sup>n+1</sup></span> of the recurrent parent's genome. Selection on background markers raises this share.</p>
+    </div>
+
+    <div class="card" id="checks">
+      <h2 style="margin-top:0">How it is checked</h2>
+      <p>These tests run with every version. Each one simulates and compares the result with the theoretical value.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Check</th><th>Theory</th><th>Allowed deviation</th></tr></thead>
+        <tbody>
+          <tr><td>Recombination at 0.5 Morgan</td><td>Haldane, r = 0.316</td><td>0.012</td></tr>
+          <tr><td>Inbreeding without selection, diploid</td><td class="f">1 − (1 − 1/(2N))<sup>t</sup></td><td>20%</td></tr>
+          <tr><td>The same, tetraploid</td><td class="f">1 − (1 − 1/(4N))<sup>t</sup></td><td>25%</td></tr>
+          <tr><td>Gametes of a duplex tetraploid</td><td>1 : 4 : 1</td><td>0.01</td></tr>
+          <tr><td>Heterozygosity after k selfings</td><td class="f">(1/2)<sup>k</sup></td><td>15%</td></tr>
+          <tr><td>Optimum contributions hold the ΔF that was set</td><td>the value you enter</td><td>30%</td></tr>
+          <tr><td>Family and within-family response</td><td>the two ratios above</td><td>7%</td></tr>
+          <tr><td>Relatedness of half sibs</td><td>coancestry 1/8</td><td>0.01</td></tr>
+          <tr><td>Inbreeding of a synthetic from 4, 8 and 16 parents</td><td class="f">1 / (2K)</td><td>6% + 0.002</td></tr>
+          <tr><td>Gain from choosing clones in a plot test</td><td class="f">i · h · σA</td><td>8%</td></tr>
+        </tbody>
+      </table></div>
+      <p>Agreement with theory shows that the arithmetic is right. It does not show that your population behaves like the model.</p>
+    </div>
+
+    <div class="card" id="limits">
+      <h2 style="margin-top:0">What the model leaves out</h2>
+      <ul>
+        <li><strong>Dominance and epistasis.</strong> Gene effects add up. Yield lost to inbreeding and heterosis are therefore not in the gain; F is reported so you can judge the loss yourself.</li>
+        <li><strong>Cost.</strong> Cycle length in years can be set; money cannot.</li>
+        <li><strong>Trials.</strong> There are no locations or years. Climate stress is one extra environment, genetically correlated with the normal one.</li>
+        <li><strong>Animals.</strong> There are no sexes and no overlapping generations. The dairy presets are for teaching.</li>
+        <li><strong>Prediction.</strong> Genomic selection uses a signal of set accuracy. Marker effects are estimated from data only when you upload phenotypes.</li>
+      </ul>
+    </div>
+
+    <div class="card" id="breeding-sources">
+      <h2 style="margin-top:0">Sources</h2>
+      <ul>
+        <li>Falconer D. S., Mackay T. F. C. (1996). Introduction to Quantitative Genetics, 4th ed. Longman.</li>
+        <li>Haldane J. B. S. (1919). The combination of linkage values, and the calculation of distances between the loci of linked factors. Journal of Genetics 8, 299–309.</li>
+        <li>Meuwissen T. H. E. (1997). Maximizing the response of selection with a predefined rate of inbreeding. Journal of Animal Science 75, 934–940.</li>
+        <li>Busbice T. H. (1969). Inbreeding in synthetic varieties. Crop Science 9, 601–604.</li>
+        <li>Nei M. (1973). Analysis of gene diversity in subdivided populations. PNAS 70, 3321–3323.</li>
+      </ul>
+      <p>New to the terms? The <a href="https://unlearning.qublo.org/unlearning/">textbook</a> starts from molecular biology (<a href="https://unlearning.qublo.org/unlearning/learn/molbio/en">English</a>, <a href="https://unlearning.qublo.org/unlearning/learn/molbio/ru">Russian</a>).</p>
+    </div>
+
+    <div class="card" id="prompts">
       <div class="kicker">BreedOS Theory — Promptogenesis</div>
-      <h1 style="font-size:clamp(36px,5vw,62px); margin-bottom:12px">Prompts are not blueprints.</h1>
+      <h2 style="font-size:clamp(32px,5vw,56px); margin-bottom:12px">Prompts are not blueprints.</h2>
       <p class="lede">
         A prompt does not contain the answer. DNA does not contain the organism. Both are compressed sequences interpreted by a developmental environment — and that observation, taken seriously, gives the BreedOS engine a second substrate to operate on. This page documents the working theory, the glossary, the module roadmap, and the sources.
       </p>
@@ -175,10 +274,11 @@
         <li><a href="https://github.com/NikolayUvarov/breedos" rel="noopener">BreedOS source</a> — the engine this theory runs on.</li>
       </ul>
     </div>
+  
   </main>
 
   <footer class="footer">
-    <div class="wrap">BreedOS MVP v0.8.22 — theory surface. <a href="https://unlearning.qublo.org/unlearning/">Textbook</a> (molecular biology basics: <a href="https://unlearning.qublo.org/unlearning/learn/molbio/en">English</a>, <a href="https://unlearning.qublo.org/unlearning/learn/molbio/ru">Russian</a>). <a href="https://github.com/NikolayUvarov/breedos">View source on GitHub</a>.</div>
+    <div class="wrap">BreedOS MVP v0.8.23 — theory. <a href="https://unlearning.qublo.org/unlearning/">Textbook</a>. <a href="https://github.com/NikolayUvarov/breedos">View source on GitHub</a>.</div>
   </footer>
 </body>
 </html>

@@ -11,6 +11,9 @@ const colors = {
   mas_pyramid: '#ff7ad9',
   mas_ocs: '#c58cff',
   mabc: '#ffb86b',
+  hs_family: '#e0a16b',
+  hs_awf: '#7fd6b0',
+  hs_awf_gs: '#9fb4ff',
   target_env: '#7fe0ff',
   ocs_like: '#c2ff8c',
   cross_planner: '#ffdf70',
@@ -30,6 +33,9 @@ const labels = {
   mas_pyramid: 'MAS gene pyramiding',
   mas_ocs: 'MAS + OCS',
   mabc: 'MABC',
+  hs_family: 'Half-sib families',
+  hs_awf: 'Among and within families',
+  hs_awf_gs: 'Among families, genomic within',
   target_env: 'Target-environment selection',
   ocs_like: 'OCS-like',
   cross_planner: 'Cross planner',
@@ -78,6 +84,8 @@ function pyramidOn() {
   return genes || loci;
 }
 
+function syntheticsOn() { return Math.trunc(numberValue('synthetic_parents')) > 0; }
+
 function numberValue(id) {
   const el = byId(id);
   if (!el) return 0;
@@ -112,6 +120,10 @@ function requestFromForm() {
     marker_distance_cm: pyramidOn() ? numberValue('marker_distance_cm') : 0,
     backcross_generations: pyramidOn() ? Math.trunc(numberValue('backcross_generations')) : 0,
     recurrent_parent: pyramidOn() ? String((byId('recurrent_parent') && byId('recurrent_parent').value) || '').trim() : '',
+    family_count: Math.trunc(numberValue('family_count')),
+    synthetic_parents: Math.trunc(numberValue('synthetic_parents')),
+    synthetic_generations: syntheticsOn() ? Math.trunc(numberValue('synthetic_generations')) : 0,
+    synthetic_test_plots: syntheticsOn() ? Math.trunc(numberValue('synthetic_test_plots')) : 0,
     selection_percent: numberValue('selection_percent'),
     heritability: numberValue('heritability'),
     mutation_rate: numberValue('mutation_rate'),
@@ -245,6 +257,8 @@ function updateSelectionIndexPreview() {
 let multiTraitState = {traits: null, genetic_correlations: null};
 
 function setFormValues(values) {
+  // Presets and echoed requests leave these out when they are off.
+  values = {family_count: 0, synthetic_parents: 0, ...values};
   // Handle multi-trait fields first so a preset can flip into multi-trait
   // mode in one click. setFormValues skips IDs that don't exist in the
   // DOM; traits and genetic_correlations live in state rather than DOM.
@@ -561,6 +575,38 @@ const presets = {
   // bull-dam tier), 5 replicates for noisy short-horizon. inbreeding_limit
   // 0.20 reflects the published Holstein concern range; single-trait until
   // the multi-trait engine ships (Issue 18).
+  forage_synthetic: {
+    dataset: 'synthetic',
+    cycle_years: 0,
+    genomic_cycle_years: 0,
+    mating_system: 'random',
+    ploidy: 2,
+    pyramid_genes: 0,
+    target_loci: [],
+    marker_distance_cm: 0,
+    backcross_generations: 3,
+    recurrent_parent: '',
+    family_count: 40,
+    synthetic_parents: 8,
+    synthetic_generations: 2,
+    synthetic_test_plots: 4,
+    seed: 20261223,
+    population_size: 400,
+    markers: 800,
+    qtl_count: 150,
+    generations: 6,
+    selection_percent: 10,
+    heritability: 0.2,
+    mutation_rate: 0,
+    crispr_enabled: false,
+    crispr_edits: 0,
+    crispr_intro_percent: 0,
+    strategy_set: 'core',
+    replicates: 10,
+    worker_count: 0,
+    inbreeding_limit: 0.25,
+    diversity_loss_limit: 0.30
+  },
   holstein: {
     dataset: 'holstein_synthetic',
     cycle_years: 0,
@@ -839,6 +885,7 @@ function applyPreset(name) {
     sorghum_ssr: 'Sorghum: VIR collection, 200 accessions × 12 SSR (real data, CC BY 4.0) — which strategy keeps the alleles',
     potato_tetraploid: 'Potato-like autotetraploid population (random mating)',
     wheat_lines: 'Wheat-style line breeding: crosses → SSD (F5 lines), 5-year cycle, GS at 2.5 years',
+    forage_synthetic: 'Outcrossing forage crop: half-sib families against mass selection, then synthetic varieties from 4, 8 and 16 parents',
     holstein: 'Holstein dairy (educational — no sexes or overlapping generations)',
     methane_dairy_intensity: 'Methane (dairy, intensity) — favourable -0.26 correlation',
     methane_dairy_production: 'Methane (dairy, production) — unfavourable +0.35 correlation'
@@ -886,6 +933,7 @@ function renderAll(data, prev) {
   renderEditDecisionsCard((data.decision && data.decision.edit_decisions) || null);
   renderEditTable(data.candidate_edits || [], ngt);
   renderStrategyTable(data.strategies || [], prev);
+  renderSynthetics(data.synthetics || null);
 }
 
 
@@ -959,7 +1007,7 @@ function renderNotes(data, prev) {
     if (changed.length) notes.unshift('Changed parameters: ' + changed.join('; '));
   }
   const req = data.request || {};
-  const budget = (Number(req.population_size) || 0) * (Number(req.markers) || 0) * ((Number(req.generations) || 0) + 1);
+  const budget = (Number(req.population_size) || 0) * (Number(req.markers) || 0) * ((Number(req.generations) || 0) + 1 + syntheticGenerations(req));
   const strategyCount = (data.strategies || []).length;
   const reps = Number(req.replicates) || 1;
   notes.push(`Run budget: ${formatInt(budget * strategyCount * reps)} population-marker-generation-strategy-replicate cells.`);
@@ -1200,6 +1248,24 @@ function renderStrategyTable(strategies, prev) {
   }).join('');
 }
 
+
+// Synthetic varieties built from each strategy's last generation.
+function renderSynthetics(report) {
+  const card = byId('syntheticsCard');
+  if (!card) return;
+  card.hidden = !report;
+  if (!report) return;
+  const cell = o => `<td>${o.gain_sigma.toFixed(2)} σA <span>±${o.gain_sigma_sd.toFixed(2)}</span><br><span>F ${o.inbreeding.toFixed(3)}</span></td>`;
+  const sizes = report.strategies[0].options.map(o => `<th>${o.parents} parents</th>`).join('');
+  byId('syntheticsHead').innerHTML = `<tr><th>Bred from</th><th>Population itself</th>${sizes}<th title="Loss of yield per 1% of inbreeding above which the synthetic with twice as many parents yields more">Break-even depression</th></tr>`;
+  byId('syntheticsTable').innerHTML = report.strategies.map(s => `
+    <tr>
+      <td><strong style="color:${colors[s.code] || '#fff'}">${escapeHtml(labels[s.code] || s.name)}</strong></td>
+      ${cell(s.source)}${s.options.map(cell).join('')}
+      <td>${s.break_even_depression === undefined ? 'gains not separated' : `${s.break_even_depression.toFixed(3)} σA per 1% F`}</td>
+    </tr>`).join('');
+  byId('syntheticsNote').textContent = report.note;
+}
 
 // v0.7.22 — Issue 23. Axis identifiers used by the picker:
 //   "combined_risk"  → combinedRisk(strategy.final)
@@ -1728,6 +1794,10 @@ function changedParams(prevReq, curReq) {
     ['marker_distance_cm', 'marker distance, cM'],
     ['backcross_generations', 'backcross generations'],
     ['recurrent_parent', 'recurrent parent'],
+    ['family_count', 'half-sib families'],
+    ['synthetic_parents', 'synthetic parents'],
+    ['synthetic_generations', 'synthetic seed generations'],
+    ['synthetic_test_plots', 'plots per tested clone'],
     ['ssd_generations', 'SSD generations'],
     ['selection_percent', 'selection %'],
     ['heritability', 'heritability'],
@@ -1778,10 +1848,17 @@ function strategyCountForRequest(req) {
   // v0.8.5: advanced adds OCS with a ΔF target (single-trait only).
   const multi = !!(multiTraitState.traits && multiTraitState.traits.length);
   const pyramid = (Number(req.pyramid_genes) || 0) > 0 || (req.target_loci || []).length > 0 ? 2 + ((Number(req.backcross_generations) || 0) > 0 ? 1 : 0) : 0;
-  const base = (advanced ? (multi ? 9 : 10) : 4) + pyramid + (Number(req.__extra_strategies) || 0);
+  // Families add three strategies, and plain mass selection where the set has none.
+  const families = (Number(req.family_count) || 0) > 0 ? (advanced ? 3 : 4) : 0;
+  const base = (advanced ? (multi ? 9 : 10) : 4) + pyramid + families + (Number(req.__extra_strategies) || 0);
   const crisprActive = Boolean(req.crispr_enabled) && (Number(req.crispr_edits) || 0) > 0;
   if (!crisprActive) return base;
   return base + (advanced ? 2 : 1);
+}
+
+// Mirrors syntheticBudgetGenerations(): three synthetics per population.
+function syntheticGenerations(req) {
+  return (Number(req.synthetic_parents) || 0) > 0 ? 3 * Math.max(1, Number(req.synthetic_generations) || 0) : 0;
 }
 
 function runBudgetCells(req) {
@@ -1793,7 +1870,7 @@ function runBudgetCells(req) {
   const cyc = Number(req.cycle_years) || 0;
   const gcyc = Number(req.genomic_cycle_years) || 0;
   const multi = !!(multiTraitState.traits && multiTraitState.traits.length);
-  const g = (cyc > 0 && gcyc > 0 && gcyc < cyc && !multi ? Math.max(1, Math.round(gens * cyc / gcyc)) : gens) + 1;
+  const g = (cyc > 0 && gcyc > 0 && gcyc < cyc && !multi ? Math.max(1, Math.round(gens * cyc / gcyc)) : gens) + 1 + syntheticGenerations(req);
   const s = strategyCountForRequest(req);
   const r = Math.max(1, Number(req.replicates) || 0);
   return n * m * g * s * r;
@@ -1819,7 +1896,7 @@ function updateBudgetMeter() {
   el.classList.remove('warn', 'over');
   if (over) el.classList.add('over');
   else if (warn) el.classList.add('warn');
-  const formula = `${req.population_size || 0} N × ${req.markers || 0} markers × ${(Number(req.generations) || 0) + 1} gens × ${strategies} strategies × ${Math.max(1, Number(req.replicates) || 0)} reps`;
+  const formula = `${req.population_size || 0} N × ${req.markers || 0} markers × ${(Number(req.generations) || 0) + 1}${syntheticGenerations(req) ? ` + ${syntheticGenerations(req)}` : ''} gens × ${strategies} strategies × ${Math.max(1, Number(req.replicates) || 0)} reps`;
   let hint;
   if (over) {
     hint = `Over the ${formatCells(BUDGET_CAP)} cap — Run is disabled. Reduce population, markers, generations, or replicates.`;
@@ -2049,6 +2126,7 @@ function updateSensBudgetMeter() {
   // v0.8.7 — Issue 38. Climate scenarios add target-environment selection
   // to the advanced set; count it so the pre-flight matches the server.
   if (axis === 'climate_scenario' && String(req.strategy_set) === 'advanced') req.__extra_strategies = 1;
+  req.synthetic_parents = 0; // a sweep builds no synthetic varieties
   // v0.8.21: the cap covers all scenarios together; a sweep takes as many of
   // the form's replicates as fit.
   req.replicates = 1;

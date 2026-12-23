@@ -700,6 +700,10 @@ func ibdCoancestry(pop []organism) float64 {
 // ibdCoancestryPairs is ibdCoancestry; with betweenOnly it ignores the two
 // copies inside one individual — coancestry among lines, the risk measure
 // for line breeding, where within-line homozygosity is the goal (v0.8.8).
+//
+// Labels are counted plant by plant over a block of trackers whose counters
+// fit the CPU cache. The pair count of a tracker grows by 2c when a label
+// already seen c times comes again, so nothing is scanned afterwards.
 func ibdCoancestryPairs(pop []organism, betweenOnly bool) float64 {
 	if len(pop) == 0 || len(pop[0].ibd) == 0 {
 		return 0
@@ -707,46 +711,52 @@ func ibdCoancestryPairs(pop []organism, betweenOnly bool) float64 {
 	ploidy := ploidyOf(pop)
 	T := len(pop[0].ibd) / ploidy
 	copies := ploidy * len(pop)
-	counts := make([]int32, copies)
-	touched := make([]uint16, 0, copies)
-	var sum float64
-	for t := 0; t < T; t++ {
+	labels := 0
+	for i := range pop {
+		for _, lab := range pop[i].ibd {
+			labels = max(labels, int(lab)+1)
+		}
+	}
+	const cacheCounters = 1 << 16
+	block := min(T, max(1, cacheCounters/labels))
+	counts := make([]int32, block*labels)
+	pairs := make([]int64, T)
+	for from := 0; from < T; from += block {
+		to := min(T, from+block)
+		if from > 0 {
+			clear(counts)
+		}
 		for i := range pop {
 			for s := 0; s < ploidy; s++ {
-				lab := pop[i].ibd[s*T+t]
-				if int(lab) >= len(counts) {
-					grown := make([]int32, int(lab)+1)
-					copy(grown, counts)
-					counts = grown
+				at := 0
+				for t, lab := range pop[i].ibd[s*T+from : s*T+to] {
+					c := &counts[at+int(lab)]
+					pairs[from+t] += 2 * int64(*c)
+					*c++
+					at += labels
 				}
-				if counts[lab] == 0 {
-					touched = append(touched, lab)
-				}
-				counts[lab]++
 			}
 		}
-		var pairs float64
-		for _, lab := range touched {
-			c := float64(counts[lab])
-			pairs += c * (c - 1)
-			counts[lab] = 0
-		}
-		touched = touched[:0]
-		if betweenOnly {
-			var within float64
-			for i := range pop {
-				for s := 0; s < ploidy; s++ {
-					for u := 0; u < ploidy; u++ {
-						if s != u && pop[i].ibd[s*T+t] == pop[i].ibd[u*T+t] {
-							within++
+	}
+	den := float64(copies) * float64(copies-1)
+	if betweenOnly {
+		for i := range pop {
+			for s := 1; s < ploidy; s++ {
+				for u := 0; u < s; u++ {
+					a, b := pop[i].ibd[s*T:(s+1)*T], pop[i].ibd[u*T:(u+1)*T]
+					for t := range a {
+						if a[t] == b[t] {
+							pairs[t] -= 2
 						}
 					}
 				}
 			}
-			sum += (pairs - within) / (float64(copies)*float64(copies-1) - float64(len(pop)*ploidy*(ploidy-1)))
-			continue
 		}
-		sum += pairs / (float64(copies) * float64(copies-1))
+		den -= float64(len(pop) * ploidy * (ploidy - 1))
+	}
+	var sum float64
+	for _, p := range pairs {
+		sum += float64(p) / den
 	}
 	return sum / float64(T)
 }

@@ -141,6 +141,16 @@ type SimRequest struct {
 	// Uploaded data carries its own ploidy; this field sets it for
 	// synthetic populations and must agree with the data otherwise.
 	Ploidy int `json:"ploidy,omitempty"`
+	// v0.8.23 — Issue 54. FamilyCount > 0 adds half-sib family selection
+	// with that many mothers per cycle (family.go).
+	FamilyCount int `json:"family_count,omitempty"`
+	// v0.8.23 — Issue 54. SyntheticParents > 0 builds synthetic varieties
+	// from each strategy's last generation: that many clone-tested parents
+	// (SyntheticTestPlots plots each) are intercrossed and the seed is
+	// multiplied to Syn-SyntheticGenerations (synthetic.go).
+	SyntheticParents     int `json:"synthetic_parents,omitempty"`
+	SyntheticGenerations int `json:"synthetic_generations,omitempty"`
+	SyntheticTestPlots   int `json:"synthetic_test_plots,omitempty"`
 }
 
 // v0.7.21 — Issue 18. Single trait's architecture within a multi-trait run.
@@ -170,6 +180,8 @@ type SimResponse struct {
 	EffectEstimate *EffectEstimateSummary `json:"effect_estimate,omitempty"`
 	// v0.8.9. Present when the founders are multi-allelic (SSR) data.
 	Loci *ssrInfo `json:"loci,omitempty"`
+	// v0.8.23 — Issue 54. Present when synthetic_parents is set.
+	Synthetics *SyntheticReport `json:"synthetics,omitempty"`
 }
 
 type DecisionSummary struct {
@@ -238,6 +250,9 @@ type StrategyResult struct {
 	// weighted standardised index used for selection.
 	PerTraitMetrics [][]MetricPoint `json:"per_trait_metrics,omitempty"`
 	SelectionIndex  []float64       `json:"selection_index,omitempty"`
+	// v0.8.23 — Issue 54. One replicate's synthetics; the averages are in
+	// SimResponse.Synthetics.
+	synthetics syntheticSample
 }
 
 type MetricPoint struct {
@@ -579,6 +594,14 @@ func main() {
 		log.Fatalf("static fs error: %v", err)
 	}
 	startSelfUpdateWatcher(selfUpdateInterval)
+	mux := newMux(staticFS, *acmeWebroot)
+	server := &http.Server{Addr: *listen, Handler: loggingMiddleware(mux), ReadHeaderTimeout: 5 * time.Second}
+	log.Printf("BreedOS MVP server listening on http://%s", normalizeListenForLog(*listen))
+	log.Fatal(server.ListenAndServe())
+}
+
+// newMux registers every page and endpoint.
+func newMux(staticFS fs.FS, acmeWebroot string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/simulate", simulateHandler)
 	mux.HandleFunc("/api/simulate/start", startSimulationJobHandler)
@@ -595,7 +618,7 @@ func main() {
 	// updated in lockstep with the version-bump touchpoints in this file.
 	mux.HandleFunc("/api/version", versionHandler)
 	// v0.8.1 — certificate renewal through the reverse proxy (acme.go).
-	if dir := resolveACMEDir(*acmeWebroot); dir != "" {
+	if dir := resolveACMEDir(acmeWebroot); dir != "" {
 		mux.HandleFunc(acmeChallengePrefix, acmeChallengeHandler(dir))
 		log.Printf("serving ACME challenges from %s", dir)
 	}
@@ -671,9 +694,7 @@ func main() {
 		setContentType(w, path)
 		_, _ = w.Write(data)
 	})
-	server := &http.Server{Addr: *listen, Handler: loggingMiddleware(mux), ReadHeaderTimeout: 5 * time.Second}
-	log.Printf("BreedOS MVP server listening on http://%s", normalizeListenForLog(*listen))
-	log.Fatal(server.ListenAndServe())
+	return mux
 }
 
 func simulateHandler(w http.ResponseWriter, r *http.Request) {
@@ -1228,6 +1249,17 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 		notes = append(notes, fmt.Sprintf("Trait architecture from your data: SNP-BLUP effects for %q on %d phenotyped lines%s × %d markers (h² assumed %.2f, λ = %.4g). %d-fold cross-validated predictive ability r = %.2f, accuracy ≈ %.2f. Forward simulation treats these shrunken estimates as the true effects, so genetic variance and response are understated where accuracy is low. Gain is in the phenotype's units.", e.Trait, e.Phenotyped, sub, e.Markers, e.HeritabilityAssumed, e.Lambda, e.Folds, e.CVPredictiveAbility, e.CVAccuracyApprox))
 		decision.KeyAssumptions = append(decision.KeyAssumptions, fmt.Sprintf("Marker effects estimated from the uploaded phenotype by SNP-BLUP (CV accuracy ≈ %.2f), not synthetic QTL.", e.CVAccuracyApprox))
 	}
+	synthetics := buildSyntheticReport(req, results, reps)
+	if req.FamilyCount > 0 {
+		notes = append(notes, familyNotes(req)...)
+		if line := familySummaryLine(results); line != "" {
+			decision.Interpretation = append(decision.Interpretation, line)
+		}
+	}
+	if synthetics != nil {
+		notes = append(notes, "Synthetic varieties: "+synthetics.Note)
+		decision.Interpretation = append(decision.Interpretation, syntheticSummaryLine(synthetics, recommendedCode(decision)))
+	}
 	if lociInfo != nil {
 		decision.Interpretation = append(decision.Interpretation, alleleRetentionLine(results))
 	}
@@ -1245,7 +1277,7 @@ func runSimulationWithCallbacks(req SimRequest, progress progressFunc, snapshot 
 		}
 		decision.Interpretation = append(decision.Interpretation, pyramidPlanningLine(len(targets), req))
 	}
-	return SimResponse{Request: req, Decision: decision, Strategies: results, CandidateEdits: candidates, Notes: notes, DegenerateRun: degenerateParentPool(req), EffectsSource: effectsSource, EffectEstimate: effectEstimate, Loci: lociInfo}, nil
+	return SimResponse{Request: req, Decision: decision, Strategies: results, CandidateEdits: candidates, Notes: notes, DegenerateRun: degenerateParentPool(req), EffectsSource: effectsSource, EffectEstimate: effectEstimate, Loci: lociInfo, Synthetics: synthetics}, nil
 }
 
 // alleleRetentionLine summarises allelic richness across strategies.
@@ -1460,11 +1492,11 @@ func buildStrategyConfigs(req SimRequest) []strategyConfig {
 		strategies = append(strategies, strategyConfig{Name: "Balanced + CRISPR seed", Code: "balanced_crispr", Summary: "Demonstrates edit-aware integration: prioritize beneficial loci, seed them into part of the founding population, then run balanced selection.", Rule: "score", MatingRule: "random", TraitWeight: 0.85, NoveltyWeight: 0.50, ParentMultiplier: 1.60, UseCrisprSeed: true})
 	}
 	if req.StrategySet != "advanced" {
-		return strategies
+		return append(strategies, familyStrategies(req, strategies)...)
 	}
 	strategies = append(strategies,
 		strategyConfig{Name: "Random parent baseline", Code: "random", Summary: "Randomly selects the configured parent fraction. Useful to separate selection value from drift noise.", Rule: "random", MatingRule: "random", ParentMultiplier: 1.0},
-		strategyConfig{Name: "Phenotype truncation selection", Code: "phenotype", Summary: "Classic truncation selection on noisy phenotype. Strong baseline for practical breeding programs.", Rule: "phenotype", MatingRule: "random", TraitWeight: 1.0, ParentMultiplier: 1.0},
+		massSelectionStrategy(),
 		strategyConfig{Name: "Genomic selection mock", Code: "genomic", Summary: "Selects by a simplified predicted breeding value. In production this is where GBLUP/Bayesian/ML models plug in.", Rule: "genomic", MatingRule: "random", TraitWeight: 1.0, ParentMultiplier: 1.0},
 		strategyConfig{Name: "Optimum contribution selection (ΔF target)", Code: "ocs", Summary: "Chooses unequal parent contributions that maximise expected gain while holding the rate of inbreeding at target_delta_f per generation (Meuwissen 1997, coancestry from identity by descent).", Rule: "ocs_target", MatingRule: "allocated", TraitWeight: 1.0, ParentMultiplier: 1.0},
 		strategyConfig{Name: "OCS-like constrained selection", Code: "ocs_like", Summary: "Approximates optimum contribution selection: gain is pursued under a similarity/diversity penalty.", Rule: "ocs", MatingRule: "random", TraitWeight: 0.90, NoveltyWeight: 0.25, SimilarityPenalty: 0.85, ParentMultiplier: 1.80},
@@ -1521,7 +1553,7 @@ func buildStrategyConfigs(req SimRequest) []strategyConfig {
 			UseAncestralSeed: true,
 		})
 	}
-	return strategies
+	return append(strategies, familyStrategies(req, strategies)...)
 }
 
 type strategyTask struct {
@@ -1638,7 +1670,9 @@ func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfi
 				}
 				strategyRNG := rand.New(rand.NewSource(req.Seed + int64(1000+task.StrategyIndex*31337+task.Replicate*7919)))
 				emitSnapshot := snapshot != nil && task.StrategyIndex == trackIdx && task.Replicate == 0
+				var lastPop []organism
 				res := simulateStrategy(req, task.Config, taskModel, strategyPop, effects, taskSel, baseFreq, baseDiversity, baseMean, rareUsefulAtStart, strategyRNG, func(gen int, currentPop []organism) {
+					lastPop = currentPop
 					done := atomic.AddInt64(&completedSteps, 1)
 					percent := 6 + int(math.Round(float64(done)*91.0/float64(totalSteps)))
 					reportProgress(progress, percent, fmt.Sprintf("parallel run: %d/%d strategy-generations complete; %s replicate %d/%d generation %d/%d", done, totalSteps, task.Config.Name, task.Replicate+1, req.Replicates, gen, generationsFor(req, task.Config)))
@@ -1652,6 +1686,13 @@ func simulateStrategiesDecisionEngine(req SimRequest, strategies []strategyConfi
 						})
 					}
 				})
+				if req.SyntheticParents > 0 && !isBaselineStrategy(task.Config.Code) {
+					mc := metricContext{effects: effects, baseMean: baseMean, sigmaA0: model.sigmaA0, layout: model.genome.layout}
+					// The same stream for every strategy: their synthetics
+					// are compared with each other.
+					synRNG := rand.New(rand.NewSource(req.Seed + syntheticSeedOffset + int64(task.Replicate*7919)))
+					res.synthetics = buildSynthetics(req, taskModel, lastPop, taskSel, mc, synRNG)
+				}
 				out <- strategyTaskResult{StrategyIndex: task.StrategyIndex, Replicate: task.Replicate, Config: task.Config, Result: res}
 			}
 		}()
@@ -2115,6 +2156,14 @@ func buildDecisionSummary(req SimRequest, results []StrategyResult, baseDiversit
 	d.WhatCouldBeWrong = buildWhatCouldBeWrong(req, best, bestGain, facts.confidence)
 	d.SummaryText = buildSummaryText(req, d, best, bestGain, lowest)
 	return d
+}
+
+// recommendedCode is the strategy the report recommends.
+func recommendedCode(d DecisionSummary) string {
+	if d.BestFeasibleCode != "" {
+		return d.BestFeasibleCode
+	}
+	return d.BestRiskAdjustedCode
 }
 
 func buildTradeoffs(results []StrategyResult, best, bestGain, lowest StrategyResult, pareto []string) []Tradeoff {
@@ -2582,6 +2631,7 @@ func normalizeRequest(req *SimRequest) {
 	if req.MatingSystem == matingSSD && req.SSDGenerations == 0 {
 		req.SSDGenerations = defaultSSDGenerations
 	}
+	normalizeSynthetics(req)
 	if req.Replicates == 0 {
 		// v0.8.21: 3 replicates rarely settle which strategy leads. A run too
 		// large for 10 gets as many as fit, but not fewer than the former 3.
@@ -2593,6 +2643,9 @@ func normalizeRequest(req *SimRequest) {
 func programStructureLimitation(req SimRequest) string {
 	if lineBreeding(req) {
 		return "Line breeding with discrete cycles (cross → SSD/DH → line, evaluated on an entry-mean basis): no hybrids or heterosis, no multi-stage yield trials or within-cycle line selection; cycle length in years is an input (cycle_years), costs are not modelled."
+	}
+	if req.FamilyCount > 0 {
+		return "One outcrossing population with discrete generations; the family strategies cross in a polycross with seed kept per mother, the others at random. No hybrids, sexes, overlapping generations or trial stages, and no extra year or plots for family tests. Cycle length in years is an input (cycle_years); costs are not modelled."
 	}
 	return "One random-mating outcrossing population with discrete generations: no hybrids, sexes, overlapping generations or trial stages (set mating_system to ssd or dh for self-pollinating line breeding). Cycle length in years is an input (cycle_years); costs are not modelled."
 }
@@ -2720,6 +2773,12 @@ func validateRequest(req SimRequest, strategyCount int) error {
 	if req.DiversityLossLimit <= 0 || req.DiversityLossLimit > 1 {
 		return errors.New("diversity_loss_limit must be in (0, 1]")
 	}
+	if err := validateFamilies(req); err != nil {
+		return err
+	}
+	if err := validateSynthetics(req); err != nil {
+		return err
+	}
 	budget := simulationBudget(req, strategyCount)
 	if budget > simulationBudgetCap {
 		return fmt.Errorf("simulation budget too high: population_size * markers * (generations + 1) * strategies * replicates must be <= 1,500,000,000 for the MVP; got %d", budget)
@@ -2739,7 +2798,7 @@ const simulationBudgetCap = 1500000000
 func simulationBudget(req SimRequest, strategyCount int) int64 {
 	// v0.8.4: maxGenerations so a shorter genomic cycle (Issue 35) is
 	// counted; conservative for the strategies on the longer cycle.
-	return int64(req.PopulationSize) * int64(req.Markers) * int64(maxGenerations(req)+1) * int64(strategyCount) * int64(req.Replicates)
+	return int64(req.PopulationSize) * int64(req.Markers) * int64(maxGenerations(req)+1+syntheticBudgetGenerations(req)) * int64(strategyCount) * int64(req.Replicates)
 }
 
 // v0.7.20 — Issue 20. Cap on effective population size used to keep the
@@ -2892,8 +2951,15 @@ func simulateStrategy(req SimRequest, cfg strategyConfig, model runModel, pop []
 	metrics = append(metrics, computeMetrics(0, pop, mc, 0))
 	cycle := cycleYearsFor(req, cfg)
 	for gen := 1; gen <= generationsFor(req, cfg); gen++ {
-		parents := selectParents(pop, selEffects, req, cfg, model, rng, gen)
-		if cfg.MatingRule == "backcross" && gen <= model.backcrossGens+1 {
+		var parents []int
+		if familyRule(cfg.Rule) {
+			parents = selectFamilyParents(pop, selEffects, req, cfg, model, rng, gen)
+		} else {
+			parents = selectParents(pop, selEffects, req, cfg, model, rng, gen)
+		}
+		if cfg.MatingRule == matingPolycross {
+			pop = polycross(pop, parents, effectiveFamilies(req.FamilyCount, len(pop)), len(pop), model.genome, req.MutationRate, rng)
+		} else if cfg.MatingRule == "backcross" && gen <= model.backcrossGens+1 {
 			// v0.8.13. The F1 cross and then backcross_generations
 			// backcrosses: carriers × recurrent parent, no selfing in
 			// between.
@@ -3573,6 +3639,12 @@ func recommendationFor(code string, f FinalStats) string {
 		return "Use to assemble the target genes fastest; watch coancestry, since selecting on a few donor families raises it quickly — compare with MAS + OCS." + riskText
 	case "mas_ocs":
 		return "Use to assemble the target genes while holding inbreeding at target_delta_f per generation; slower than plain MAS, without the bottleneck." + riskText
+	case "hs_family":
+		return "Use when single plants are hard to judge (low heritability): the family mean averages their environments out. Three quarters of the additive variance lies inside half-sib families and is not used." + riskText
+	case "hs_awf":
+		return "Use when families are evaluated anyway: choosing plants inside the best families adds the variance a family mean cannot see." + riskText
+	case "hs_awf_gs":
+		return "Use when families are phenotyped and plants can be genotyped: the prediction ranks plants inside a family; its accuracy within families must be checked on your own data." + riskText
 	case "mabc":
 		return "Use to move the target genes into an elite line and get its genome back; F here measures convergence on the recurrent parent, the goal of backcrossing, not a risk — judge it by recurrent_genome, the pyramid and the alleles kept."
 	case "ocs":

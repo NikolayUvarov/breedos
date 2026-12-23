@@ -23,7 +23,7 @@
       <span>Not a wet-lab protocol, not a guide-RNA designer, not a deployable recommendation without your own genotype/phenotype data and domain review. See <em>Model limitations</em> and <em>What could make this recommendation wrong?</em> in the decision report below.</span>
     </div>
     <div class="card" style="margin-bottom:18px">
-      <div class="kicker">MVP v0.8.22 — SSR markers · tetraploids · gene pyramiding (MAS, linked markers, MABC) · founder sets · linked genome · IBD inbreeding · calendar time · OCS · your phenotypes · climate G×E · SSD/DH lines · constraints · strategy comparison · Pareto · decision report · edit-vs-cross-vs-wait</div>
+      <div class="kicker">MVP v0.8.23 — SSR markers · tetraploids · gene pyramiding (MAS, linked markers, MABC) · founder sets · half-sib families · synthetic varieties · linked genome · IBD inbreeding · calendar time · OCS · your phenotypes · climate G×E · SSD/DH lines · constraints · strategy comparison · Pareto · decision report · edit-vs-cross-vs-wait</div>
       <h1 style="font-size:clamp(36px,5vw,62px); margin-bottom:12px">Selection Strategy Simulator</h1>
       <p class="lede">
         Compare selection strategies as an early decision engine: Monte Carlo replicates, neutral/random baselines, genomic selection mockups, OCS-like constraints, cross planning, Pareto trade-offs, risk probabilities, and minimal CRISPR-aware edit introgression.
@@ -60,6 +60,7 @@
           <button class="btn tiny" type="button" data-preset="rice_pyramid">Rice: pyramid 3 R-genes</button>
           <button class="btn tiny" type="button" data-preset="sorghum_ssr" title="Real data: 200 VIR sorghum accessions × 12 SSR (Aniskina et al. 2019, CC BY 4.0). Line breeding, advanced strategy set; watch SSR alleles retained.">Sorghum VIR (SSR)</button>
           <button class="btn tiny" type="button" data-preset="potato_tetraploid">Potato (tetraploid)</button>
+          <button class="btn tiny" type="button" data-preset="forage_synthetic">Forage: families + synthetic</button>
           <button class="btn tiny" type="button" data-preset="holstein" title="Educational: the engine has no sexes, no overlapping generations and no bull/cow selection tiers, which drive Ne in real dairy populations.">Holstein dairy (educational)</button>
           <button class="btn tiny" type="button" data-preset="methane_dairy_intensity" title="Educational multi-trait demo; see the Holstein caveat.">Methane MeI (educational)</button>
           <button class="btn tiny" type="button" data-preset="methane_dairy_production" title="Educational multi-trait demo; see the Holstein caveat.">Methane MeP (educational)</button>
@@ -244,6 +245,38 @@
 
           <div class="field">
             <label>
+              <span>Half-sib families <span class="tip" tabindex="0" data-tip="For outcrossing crops. Selected plants are intercrossed, seed is kept per mother, and the plants of one mother are a family. Adds three strategies: whole families by family mean, best plants in the best families, and the same with a genomic prediction inside families. Every plant is phenotyped once, as in mass selection. The number is mothers per cycle; at least 2 plants per family. 0 = off.">?</span></span>
+              <span>0 = off</span>
+            </label>
+            <input id="family_count" type="number" min="0" max="500" step="1" value="0">
+          </div>
+
+          <div class="field">
+            <label>
+              <span>Synthetic: parents <span class="tip" tabindex="0" data-tip="At the end of each strategy, the best plants are intercrossed and their seed is multiplied into a synthetic variety. The report compares half, this and twice this number of parents: gain against inbreeding. 0 = off.">?</span></span>
+              <span>0 = off, up to 200</span>
+            </label>
+            <input id="synthetic_parents" type="number" min="0" max="200" step="1" value="0">
+          </div>
+
+          <div class="field">
+            <label>
+              <span>Synthetic: seed generations <span class="tip" tabindex="0" data-tip="1 = the seed of the polycross itself (Syn-1). Each further generation is open pollination in isolation; Syn-2 or Syn-3 is usually sold.">?</span></span>
+              <span>1–6</span>
+            </label>
+            <input id="synthetic_generations" type="number" min="1" max="6" step="1" value="2">
+          </div>
+
+          <div class="field">
+            <label>
+              <span>Synthetic: plots per clone <span class="tip" tabindex="0" data-tip="Every plant of the last generation is tested as a clone in this many plots before the parents are chosen. More plots give a more accurate choice.">?</span></span>
+              <span>1–100</span>
+            </label>
+            <input id="synthetic_test_plots" type="number" min="1" max="100" step="1" value="4">
+          </div>
+
+          <div class="field">
+            <label>
               <span>Cycle, years <span class="tip" tabindex="0" data-tip="Years per breeding cycle for phenotype-based strategies. 0 = no time axis (results per generation). With a value, the horizon is generations × cycle years and every strategy is compared at that calendar horizon.">?</span></span>
               <span>0 = off</span>
             </label>
@@ -308,6 +341,9 @@
               <option value="random">Random baseline (advanced)</option>
               <option value="phenotype">Phenotype truncation (advanced)</option>
               <option value="genomic">Genomic mock (advanced)</option>
+              <option value="hs_family">Half-sib families (with families)</option>
+              <option value="hs_awf">Among and within families (with families)</option>
+              <option value="hs_awf_gs">Among families, genomic within (with families)</option>
               <option value="ocs_like">OCS-like (advanced)</option>
               <option value="cross_planner">Cross planner (advanced)</option>
               <option value="edit_introgression">Edit introgression (advanced)</option>
@@ -730,6 +766,18 @@
               <tbody id="strategyTable"></tbody>
             </table>
           </div>
+        </div>
+
+        <div class="card" id="syntheticsCard" hidden>
+          <h2 style="font-size:28px">Synthetic varieties</h2>
+          <p class="note">Gain and inbreeding (F) of the seed that would be sown. Fewer parents are better on average and more related to each other; the last column says how much yield your crop must lose to inbreeding before more parents pay off.</p>
+          <div class="table-wrap">
+            <table>
+              <thead id="syntheticsHead"></thead>
+              <tbody id="syntheticsTable"></tbody>
+            </table>
+          </div>
+          <p class="note" id="syntheticsNote"></p>
         </div>
         <!-- v0.7.31 — Issue 10. Step 7 (Export) and Step 8 (Next)
              card. Anchored from the workflow stepper at the top; gives

@@ -281,6 +281,8 @@ func sensitivityStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defaultReplicates := req.Base.Replicates == 0
+	// A sweep reports the recommended strategy only.
+	req.Base.SyntheticParents = 0
 	normalizeRequest(&req.Base)
 	// The cap covers all scenarios together, so the default shrinks to fit.
 	for defaultReplicates && req.Base.Replicates > 3 && validateSensitivityRequest(req) != nil {

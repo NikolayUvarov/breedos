@@ -43,7 +43,12 @@ BreedOS runs Monte Carlo simulations of a breeding population under competing se
 - **Imported GEBV**: generation-0 parents ranked by breeding values from your own rrBLUP / BGLR / sommer / AlphaSimR pipeline. Without phenotypes, marker effects are back-solved from the same GEBVs (≥ 20 genotyped lines), so the simulated trait is the one they predict.
 - **CRISPR-enabled**: balanced + CRISPR seed and edit-aware introgression. Candidate edits are classified edit / cross / wait, with a planning classification under Annexes I and II of Regulation (EU) 2026/1388 on new genomic techniques: NGT-1, NGT-2 or outside the regulation (not legal advice).
 - **Ancestral introgression** for climate-stress scenarios. The landrace lines are enriched for stress-adapted alleles and depleted at yield-potential loci.
+- **Half-sib family selection** (with `family_count`), for outcrossing crops: whole families by family mean, the best plants in the best families, and the same with a genomic prediction inside families. Each uses the same plants and phenotypes as mass selection.
 - **Target-environment selection** (with a climate scenario): selection on the target mix of normal and stress seasons, instead of normal-season nurseries.
+
+### Synthetic varieties
+
+With `synthetic_parents: K`, the last generation of every strategy is turned into synthetic varieties. Every plant is tested as a clone in `synthetic_test_plots` plots, the best K/2, K and 2K are intercrossed, and the seed is multiplied to Syn-`synthetic_generations`. The report gives gain and inbreeding for each number of parents, and the yield loss per 1 % of inbreeding above which more parents pay off. Dominance is not modelled, so the loss itself is not in the gain.
 
 ### Decision layer
 
@@ -160,6 +165,8 @@ Minimal request (omitted fields take defaults):
 - OCS: `target_delta_f` (default 0.01);
 - replicates: `replicates` (1–100; default 10, fewer if the run would exceed the work limit). `decision.confidence` in the response says whether that was enough;
 - ploidy: `ploidy` (2 or 4; 0 = from the data, diploid for synthetic runs);
+- half-sib families: `family_count` (mothers per cycle, 0 = off; at least 2 plants per family; not with SSD/DH or multi-trait runs);
+- synthetic varieties: `synthetic_parents` (0 = off), `synthetic_generations` (default 2), `synthetic_test_plots` (default 4); the result is in `synthetics`;
 - gene pyramiding: `pyramid_genes` (1–8 synthetic target genes) or `target_loci` (column names of an uploaded table), `marker_distance_cm` (0 = the marker is the gene), `backcross_generations` (0 = no MABC strategy) and `recurrent_parent` (an id of the table; default: the best founder without target alleles).
 
 Request and response shapes live in the handler types at the top of `mvp/main.go`.
@@ -235,6 +242,8 @@ breedos/
     ├── ssr.go            multi-allelic (SSR) and tetraploid genotype parsing
     ├── pyramid.go        gene pyramiding targets, MAS scoring, linked markers, pyramid report
     ├── mabc.go           marker-assisted backcrossing (recurrent parent, background selection)
+    ├── family.go         half-sib families: selection, polycross, Falconer's response ratios
+    ├── synthetic.go      synthetic varieties from the last generation of a strategy
     ├── founders.go       founder set (maximum allele coverage) from an uploaded table
     ├── private.go        private data room: login, sessions, private tables
     ├── effects.go, ocs.go, gxe.go   rrBLUP effects, optimum contributions, climate G×E

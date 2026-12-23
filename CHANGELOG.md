@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.23] - 2026-12-23
+
+Family selection and synthetic varieties for outcrossing crops such as forage
+grasses.
+
+Results of existing requests do not change: the complete answers for the
+default form and the twelve presets are identical to v0.8.22.
+
+### Added
+
+- **Half-sib family selection** (`family_count`, form field "Half-sib
+  families"). Selected plants are intercrossed, seed is kept per mother, and
+  three strategies are compared with mass selection on the same plants and the
+  same phenotypes:
+  - `hs_family`: whole families by family mean;
+  - `hs_awf`: the best plants in the best families;
+  - `hs_awf_gs`: the same with a genomic prediction inside families.
+
+  The core set also gets plain phenotypic selection for the comparison. The
+  notes give the expected one-cycle response of each kind of selection
+  (Falconer & Mackay 1996, ch. 13). Works for diploids and autotetraploids.
+- **Synthetic varieties** (`synthetic_parents`, `synthetic_generations`,
+  `synthetic_test_plots`). From each strategy's last generation the best K/2,
+  K and 2K plants of a clonal plot test are intercrossed and the seed is
+  multiplied. The new `synthetics` field and a table in the demo give gain and
+  inbreeding for each number of parents, and the inbreeding depression at
+  which twice as many parents become the better choice. The model has no
+  dominance, so the depression itself is left to the user.
+- Preset "Forage: families + synthetic".
+
+### Changed
+
+- `/theory` opens with the breeding model: one cycle, the measured quantities,
+  the formulas, the checks against theory, and the limits. The Promptogenesis
+  text follows it unchanged, with the same anchors.
+- The inbreeding of a population is counted in blocks that fit the processor
+  cache, about twice as fast, with the same values.
+
 ## [0.8.22] - 2026-12-23
 
 The same model, about three times faster, so that 10 replicates now take as
