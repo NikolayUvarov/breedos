@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.22] - 2026-12-23
+
+The same model, about three times faster, so that 10 replicates now take as
+long as 3 did.
+
+⚠ **With mutation switched on, results change for the same seed**, within
+sampling error, because fewer random numbers are drawn. With mutation rate 0
+every number stays the same.
+
+### Changed
+
+- **Gametes are built from unbroken pieces.** A gamete copied its alleles one
+  marker at a time and drew a random number at each to decide on a mutation;
+  this was 88 % of a default run. Now the pieces between crossovers are copied
+  whole and the distance to the next mutation is drawn (geometric
+  distribution, the same process).
+- The coancestry matrix, the similarity of two genotypes and the share of the
+  recurrent parent are computed with fewer steps and give the same values.
+
+Seconds for one replicate on one processor core, before and after:
+
+| Setting | v0.8.21 | v0.8.22 |
+|---|---:|---:|
+| Default form | 1.8 | 0.6 |
+| CRISPR seed | 4.2 | 1.6 |
+| Rice pyramid | 3.4 | 1.3 |
+| Wheat lines | 3.2 | 1.0 |
+| Large fast | 13.3 | 5.4 |
+
+Checked:
+
+- mutation rate 0, the default form and all 12 presets: the complete answer of
+  the API is identical to that of v0.8.21;
+- every gamete equals the one built by the former code, which stays in the
+  tests as the reference (diploid, tetraploid, linked genes, markers at one
+  position, short and long chromosomes);
+- the number of mutations per gamete, its variance and its evenness over the
+  markers match the binomial expectation;
+- with mutation on, gain, diversity, inbreeding and score of the five basic
+  strategies were compared seed by seed. In the first 80 seeds 5 of 20
+  comparisons differed by more than two standard errors, so the check was
+  repeated on 260 new seeds: none of 40 did. The advanced set, and the basic
+  set and tetraploids at a mutation rate of 0.01, 24 seeds each: 2 of 57.
+
 ## [0.8.21] - 2026-12-23
 
 The report now says how sure it is. For the same seed and the same number of

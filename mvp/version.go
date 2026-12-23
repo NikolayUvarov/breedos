@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	breedosVersion   = "v0.8.21"
+	breedosVersion   = "v0.8.22"
 	breedosCommit    = "dev"
 	breedosBuildTime = "unknown"
 )

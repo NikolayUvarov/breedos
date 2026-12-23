@@ -3150,11 +3150,12 @@ func genotypeSimilarityP(a, b []uint8, ploidy float64) float64 {
 	if len(a) == 0 {
 		return 0
 	}
-	var sim float64
+	diff := 0
+	b = b[:len(a)]
 	for i := range a {
-		sim += 1.0 - math.Abs(float64(a[i])-float64(b[i]))/ploidy
+		diff += max(int(a[i])-int(b[i]), int(b[i])-int(a[i]))
 	}
-	return sim / float64(len(a))
+	return (float64(len(a)) - float64(diff)/ploidy) / float64(len(a))
 }
 func genotypeDistance(a, b []uint8) float64 { return 1.0 - genotypeSimilarity(a, b) }
 

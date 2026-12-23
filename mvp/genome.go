@@ -20,6 +20,7 @@ package main
 //     marker state cannot lower it.
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"math/rand"
@@ -466,47 +467,15 @@ func initFounders(pop []organism, gm *genomeMap, rng *rand.Rand) {
 
 // transmit writes one recombinant gamete from parent into strand s of child.
 // Crossovers per chromosome ~ Poisson(length in Morgans), positions uniform.
+// Child is freshly allocated and strand 0 is written before strand 1.
+//
+// v0.8.22 — a gamete is a few unbroken pieces of the parent's strands, so it
+// is copied piece by piece, and mutations are placed afterwards (mutate).
 func (gm *genomeMap) transmit(parent, child *organism, s int, mutationRate float64, rng *rand.Rand, xo []float64) {
-	T := len(gm.trackers)
 	for c := 0; c+1 < len(gm.chromStart); c++ {
-		strand := rng.Intn(2)
-		strand0 := strand
-		k := poisson(gm.lengthM[c], rng)
-		xo = xo[:0]
-		for j := 0; j < k; j++ {
-			xo = append(xo, rng.Float64()*gm.lengthM[c])
-		}
-		sort.Float64s(xo)
-		next := 0
-		for j, l := range gm.linked {
-			if l.chrom != c {
-				continue
-			}
-			m := gm.linkedIndex(j)
-			a := parent.allele(m, strand0^(sort.SearchFloat64s(xo, l.posM)&1))
-			child.geno[m] += a
-			if s == 1 && a == 1 {
-				child.setPhaseBit(m)
-			}
-		}
-		for m := gm.chromStart[c]; m < gm.chromStart[c+1]; m++ {
-			for next < len(xo) && xo[next] < gm.posM[m] {
-				strand ^= 1
-				next++
-			}
-			a := parent.allele(m, strand)
-			if mutationRate > 0 && !gm.layout.isIndicator(m) && rng.Float64() < mutationRate {
-				a = 1 - a
-			}
-			child.geno[m] += a
-			if s == 1 && a == 1 {
-				child.setPhaseBit(m)
-			}
-			if slot := gm.trackerOf[m]; slot >= 0 && len(parent.ibd) == 2*T {
-				child.ibd[s*T+int(slot)] = parent.ibd[strand*T+int(slot)]
-			}
-		}
+		gm.recombine(parent, child, c, [2]int{0, 1}, s, rng, xo)
 	}
+	gm.mutate(child, s, mutationRate, rng)
 }
 
 // transmitPolyploid writes one diploid gamete of an autotetraploid parent
@@ -517,44 +486,188 @@ func (gm *genomeMap) transmit(parent, child *organism, s int, mutationRate float
 // reduction (both sister chromatids of one homologue in a gamete) is not
 // modelled.
 func (gm *genomeMap) transmitPolyploid(parent, child *organism, first int, mutationRate float64, rng *rand.Rand, xo []float64) {
-	ploidy := len(parent.strands)
-	T := len(gm.trackers)
 	for c := 0; c+1 < len(gm.chromStart); c++ {
-		perm := rng.Perm(ploidy)
+		perm := rng.Perm(len(parent.strands))
 		for b := 0; b < 2; b++ {
-			pair := [2]int{perm[2*b], perm[2*b+1]}
-			side := rng.Intn(2)
-			side0 := side
-			k := poisson(gm.lengthM[c], rng)
-			xo = xo[:0]
-			for j := 0; j < k; j++ {
-				xo = append(xo, rng.Float64()*gm.lengthM[c])
+			gm.recombine(parent, child, c, [2]int{perm[2*b], perm[2*b+1]}, first+b, rng, xo)
+		}
+	}
+	for b := 0; b < 2; b++ {
+		gm.mutate(child, first+b, mutationRate, rng)
+	}
+}
+
+// recombine writes one recombinant chromatid of chromosome c, made from the
+// parent's homologues pair[0] and pair[1], into strand target of child.
+func (gm *genomeMap) recombine(parent, child *organism, c int, pair [2]int, target int, rng *rand.Rand, xo []float64) {
+	side := rng.Intn(2)
+	k := poisson(gm.lengthM[c], rng)
+	xo = xo[:0]
+	for j := 0; j < k; j++ {
+		xo = append(xo, rng.Float64()*gm.lengthM[c])
+	}
+	sort.Float64s(xo)
+	for j, l := range gm.linked {
+		if l.chrom != c {
+			continue
+		}
+		m := gm.linkedIndex(j)
+		child.setAllele(m, target, parent.allele(m, pair[side^(sort.SearchFloat64s(xo, l.posM)&1)]))
+	}
+	T := len(gm.trackers)
+	labelled := len(parent.ibd) > 0 && len(parent.ibd) == len(child.ibd)
+	lo, end := gm.chromStart[c], gm.chromStart[c+1]
+	t := sort.SearchInts(gm.trackers, lo)
+	for next := 0; lo < end; next++ {
+		// The piece ends at the first marker beyond the next crossover.
+		hi := end
+		if next < len(xo) {
+			hi = firstBeyond(gm.posM, lo, end, xo[next])
+		}
+		h := pair[side]
+		copyPiece(parent, h, child, target, lo, hi)
+		t0 := t
+		for t < T && gm.trackers[t] < hi {
+			t++
+		}
+		if labelled {
+			copy(child.ibd[target*T+t0:target*T+t], parent.ibd[h*T+t0:h*T+t])
+		}
+		side ^= 1
+		lo = hi
+	}
+}
+
+// firstBeyond is the first marker of [lo, hi) with a position beyond x, or hi.
+func firstBeyond(posM []float64, lo, hi int, x float64) int {
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if posM[mid] > x {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo
+}
+
+// Eight 0/1 values, one per byte: spreadBits[b] puts bit i of b into byte i,
+// and x * gatherBits >> 56 collects them again.
+const (
+	lowBits    = 0x0101010101010101
+	gatherBits = 0x0102040810204080
+)
+
+var spreadBits = func() (table [256]uint64) {
+	for b := range table {
+		for i := 0; i < 8; i++ {
+			table[b] |= uint64(b>>i&1) << (8 * i)
+		}
+	}
+	return
+}()
+
+// copyPiece adds the alleles of the parent's strand from at markers [lo, hi)
+// to strand to of child. The strand is still empty there.
+func copyPiece(parent *organism, from int, child *organism, to, lo, hi int) {
+	// A diploid's strand B carries (dosage + phase bit) / 2 and its strand A
+	// (dosage + 1 - phase bit) / 2; see allele.
+	var bits, out []uint64
+	var flip uint64
+	if parent.strands != nil {
+		bits = parent.strands[from]
+	} else {
+		bits = parent.phase
+		if from == 0 {
+			flip = ^uint64(0)
+		}
+	}
+	if child.strands != nil {
+		out = child.strands[to]
+	} else if to == 1 {
+		out = child.phase
+	}
+	for lo < hi {
+		w := lo >> 6
+		stop := min(hi, (w+1)<<6)
+		var in, written uint64
+		if bits != nil {
+			in = bits[w]
+		}
+		in = (in ^ flip) >> (uint(lo) & 63)
+		dst := child.geno[lo:stop]
+		var src []uint8 // nil: the strand bits are the alleles
+		if parent.strands == nil {
+			src = parent.geno[lo:stop]
+		}
+		i := 0
+		for ; i+8 <= len(dst); i += 8 { // eight markers at a time, one per byte
+			a := spreadBits[uint8(in)]
+			in >>= 8
+			if src != nil {
+				a = (binary.LittleEndian.Uint64(src[i:]) + a) >> 1 & lowBits
 			}
-			sort.Float64s(xo)
-			next := 0
-			target := first + b
-			for j, l := range gm.linked {
-				if l.chrom != c {
-					continue
-				}
-				m := gm.linkedIndex(j)
-				child.setAllele(m, target, parent.allele(m, pair[side0^(sort.SearchFloat64s(xo, l.posM)&1)]))
+			binary.LittleEndian.PutUint64(dst[i:], binary.LittleEndian.Uint64(dst[i:])+a)
+			written |= a * gatherBits >> 56 << (uint(i) & 63)
+		}
+		for ; i < len(dst); i++ {
+			a := uint8(in) & 1
+			in >>= 1
+			if src != nil {
+				a = (src[i] + a) >> 1
 			}
-			for m := gm.chromStart[c]; m < gm.chromStart[c+1]; m++ {
-				for next < len(xo) && xo[next] < gm.posM[m] {
-					side ^= 1
-					next++
-				}
-				h := pair[side]
-				a := parent.allele(m, h)
-				if mutationRate > 0 && !gm.layout.isIndicator(m) && rng.Float64() < mutationRate {
-					a = 1 - a
-				}
-				child.setAllele(m, target, a)
-				if slot := gm.trackerOf[m]; slot >= 0 && len(parent.ibd) == ploidy*T {
-					child.ibd[target*T+int(slot)] = parent.ibd[h*T+int(slot)]
-				}
-			}
+			dst[i] += a
+			written |= uint64(a) << (uint(i) & 63)
+		}
+		if out != nil {
+			out[w] |= written << (uint(lo) & 63)
+		}
+		lo = stop
+	}
+}
+
+// mutate flips each allele of strand s with probability rate, independently.
+// It draws the distance to the next mutation (geometric), which has the same
+// distribution as one draw per marker. Indicators of multi-allelic loci and
+// linked loci do not mutate.
+func (gm *genomeMap) mutate(child *organism, s int, rate float64, rng *rand.Rand) {
+	if rate <= 0 {
+		return
+	}
+	perMarker := math.Log1p(-rate)
+	end := gm.chromStart[len(gm.chromStart)-1]
+	for m := 0; ; m++ {
+		skip := math.Log(1-rng.Float64()) / perMarker
+		if skip >= float64(end-m) {
+			return
+		}
+		m += int(skip)
+		if !gm.layout.isIndicator(m) {
+			child.flipAllele(m, s)
+		}
+	}
+}
+
+// flipAllele swaps the allele of strand s at marker m of a child whose later
+// strands are still empty.
+func (o *organism) flipAllele(m, s int) {
+	w, bit := m>>6, uint64(1)<<(uint(m)&63)
+	switch {
+	case o.strands != nil:
+		o.strands[s][w] ^= bit
+		if o.strands[s][w]&bit != 0 {
+			o.geno[m]++
+		} else {
+			o.geno[m]--
+		}
+	case s == 0:
+		o.geno[m] ^= 1
+	default:
+		o.phase[w] ^= bit
+		if o.phase[w]&bit != 0 {
+			o.geno[m]++
+		} else {
+			o.geno[m]--
 		}
 	}
 }

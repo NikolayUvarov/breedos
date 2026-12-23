@@ -53,25 +53,34 @@ func coancestryMatrix(pop []organism, ids []int) [][]float64 {
 	if T > ocsMaxTrackers {
 		stride = T / ocsMaxTrackers
 	}
-	var used float64
-	for t := 0; t < T; t += stride {
-		used++
+	used := (T + stride - 1) / stride
+	// The labels in use, side by side: strand s of candidate x at
+	// labels[x][s*used : (s+1)*used].
+	labels := make([][]uint16, k)
+	for x, id := range ids {
+		labels[x] = make([]uint16, 0, ploidy*used)
+		for s := 0; s < ploidy; s++ {
+			for t := 0; t < T; t += stride {
+				labels[x] = append(labels[x], pop[id].ibd[s*T+t])
+			}
+		}
 	}
 	for x := 0; x < k; x++ {
-		a := pop[ids[x]].ibd
 		for y := x; y < k; y++ {
-			b := pop[ids[y]].ibd
-			var same float64
-			for t := 0; t < T; t += stride {
-				for s := 0; s < ploidy; s++ {
-					for u := 0; u < ploidy; u++ {
-						if a[s*T+t] == b[u*T+t] {
+			same := 0
+			for s := 0; s < ploidy; s++ {
+				a := labels[x][s*used : (s+1)*used]
+				for u := 0; u < ploidy; u++ {
+					b := labels[y][u*used : (u+1)*used]
+					b = b[:len(a)]
+					for t := range a {
+						if a[t] == b[t] {
 							same++
 						}
 					}
 				}
 			}
-			f := same / (float64(ploidy*ploidy) * used)
+			f := float64(same) / float64(ploidy*ploidy*used)
 			F[x][y], F[y][x] = f, f
 		}
 	}

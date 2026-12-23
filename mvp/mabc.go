@@ -86,8 +86,13 @@ func recurrentShareOf(o *organism, set map[uint16]bool) float64 {
 		return 0
 	}
 	n := 0
+	// Labels come in long runs of one founder strand: look up each run once.
+	last, in := o.ibd[0], set[o.ibd[0]]
 	for _, l := range o.ibd {
-		if set[l] {
+		if l != last {
+			last, in = l, set[l]
+		}
+		if in {
 			n++
 		}
 	}
